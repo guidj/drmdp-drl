@@ -132,6 +132,15 @@
             "encoder_learning_rate": 1e-3,
             "max_history_buffer_size": 10000
           }
+        },
+        {
+          "reward_model_type": "rrd"
+        },
+        {
+          "reward_model_type": "diaster"
+        },
+        {
+          "reward_model_type": "rudder"
         }
       ]
     },
@@ -268,6 +277,15 @@
             "encoder_learning_rate": 1e-3,
             "max_history_buffer_size": 10000
           }
+        },
+        {
+          "reward_model_type": "rrd"
+        },
+        {
+          "reward_model_type": "diaster"
+        },
+        {
+          "reward_model_type": "rudder"
         }
       ]
     },
@@ -404,6 +422,15 @@
             "encoder_learning_rate": 1e-3,
             "max_history_buffer_size": 10000
           }
+        },
+        {
+          "reward_model_type": "rrd"
+        },
+        {
+          "reward_model_type": "diaster"
+        },
+        {
+          "reward_model_type": "rudder"
         }
       ]
     },
@@ -540,6 +567,15 @@
             "encoder_learning_rate": 1e-3,
             "max_history_buffer_size": 10000
           }
+        },
+        {
+          "reward_model_type": "rrd"
+        },
+        {
+          "reward_model_type": "diaster"
+        },
+        {
+          "reward_model_type": "rudder"
         }
       ]
     }

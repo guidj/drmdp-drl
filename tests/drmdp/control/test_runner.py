@@ -8,6 +8,7 @@ and parse_reward_model_kwargs.
 import dataclasses
 import json
 import os
+import pathlib
 import tempfile
 import unittest.mock
 from typing import Any, Dict, List, Mapping, Optional, Sequence
@@ -1040,6 +1041,26 @@ class TestPilotSpec:
             "exp-001",
             "exp-002",
         ]
+
+
+class TestControlBatchSpec:
+    def test_campaign_spec_expands_and_validates(self):
+        """Every config in specs/control-batch.json is accepted, 11 arms per env."""
+        spec_path = pathlib.Path(__file__).parents[3] / "specs" / "control-batch.json"
+        configs = runner._load_configs(str(spec_path), {"num_runs": 1})
+
+        for config in configs:
+            runner._validate_agent_reward_model(config)
+
+        assert len(configs) == 44
+        sac_types = sorted(
+            config.reward_model_type
+            for config in configs
+            if config.env == "Pendulum-v1" and config.agent_type == "sac"
+        )
+        assert sac_types == sorted(
+            ["none", "ircr", "dgra", "grd", "rrd", "diaster", "rudder"]
+        )
 
 
 class TestResolveDelayBounds:
