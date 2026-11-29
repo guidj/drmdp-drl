@@ -287,10 +287,11 @@ class RUDDERRewardModel(base.RewardModel):
             )
         if was_training:
             self._net.train()
-        return (
+        scaled: np.ndarray = (
             np.concatenate([[0.0], predictions.squeeze(0).numpy().astype(np.float64)])
             * self._return_scale
         )
+        return scaled
 
 
 @dataclasses.dataclass
