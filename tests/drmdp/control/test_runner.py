@@ -898,6 +898,25 @@ class TestMakeRewardModel:
         assert result.shape == (4,)
 
 
+class TestValidateAgentRewardModel:
+    @pytest.mark.parametrize("reward_model_type", runner.REWARD_MODEL_TYPES)
+    def test_listed_type_with_sac_is_accepted(self, tmp_path, reward_model_type: str):
+        args = _validation_args(tmp_path, "sac", reward_model_type)
+        runner._validate_agent_reward_model(args)
+
+    def test_unlisted_type_raises_value_error(self, tmp_path):
+        """A type absent from REWARD_MODEL_TYPES fails before any training."""
+        args = _validation_args(tmp_path, "sac", "rrd")
+        with pytest.raises(ValueError, match="Unknown reward_model_type"):
+            runner._validate_agent_reward_model(args)
+
+    def test_dsa_with_sac_only_model_raises_value_error(self, tmp_path):
+        """_run_dsa would build a DGRA model, so other types are rejected."""
+        args = _validation_args(tmp_path, "dsa", "ircr")
+        with pytest.raises(ValueError, match="agent_type='dsa' supports"):
+            runner._validate_agent_reward_model(args)
+
+
 class TestResolveDelayBounds:
     def test_no_flags_uses_code_defaults(self):
         """Omitting every delay flag falls back to the code default range."""
@@ -1697,6 +1716,29 @@ class _MockLogger:
                 "info": info,
             }
         )
+
+
+def _validation_args(
+    output_dir: Any, agent_type: str, reward_model_type: str
+) -> runner.TrainingArgs:
+    return runner.TrainingArgs(
+        env="Pendulum-v1",
+        min_delay=2,
+        max_delay=3,
+        env_kwargs={"max_episode_steps": 50},
+        reward_model_type=reward_model_type,
+        reward_model_kwargs={},
+        update_every_n_steps=100,
+        clear_buffer_on_update=False,
+        num_steps=100,
+        sac_kwargs={"buffer_size": 100, "batch_size": 32, "gradient_steps": 1},
+        log_episode_frequency=1,
+        output_dir=str(output_dir),
+        exp_name="exp-000",
+        run_id=0,
+        seed=None,
+        agent_type=agent_type,
+    )
 
 
 def _build_callback(

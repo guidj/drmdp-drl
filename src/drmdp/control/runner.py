@@ -58,9 +58,9 @@ class TrainingArgs:
         max_delay: Maximum number of reward delay steps.
         env_kwargs: Keyword arguments forwarded to ``gym.make()`` (e.g.
             ``{"max_episode_steps": 2500}``).
-        reward_model_type: Reward model identifier. Supports "ircr", "dgra", "grd",
-            and "none" (train directly on delayed rewards; no model instantiated).
-            Only used when ``agent_type="sac"``.
+        reward_model_type: Reward model identifier; one of
+            ``REWARD_MODEL_TYPES``. "none" trains directly on delayed rewards
+            with no model instantiated. Only used when ``agent_type="sac"``.
         update_every_n_steps: Call reward_model.update() every N env steps.
             Only used when ``agent_type="sac"``.
         clear_buffer_on_update: Reset SAC's replay buffer after each reward
@@ -436,6 +436,32 @@ class StepEvalCallback(callbacks.BaseCallback):
         self._last_eval_steps = self.num_timesteps
 
 
+# The single list of reward model identifiers: add a model here, add its
+# branch in _make_reward_model, and it is accepted on the CLI and in specs.
+REWARD_MODEL_TYPES: Tuple[str, ...] = ("ircr", "dgra", "grd", "none")
+
+# _run_dsa builds a DGRARewardModel for every type other than "none", so a
+# type absent from this set would run as DGRA under a different label.
+_DSA_REWARD_MODEL_TYPES = frozenset({"none", "dgra"})
+
+
+def _validate_agent_reward_model(args: TrainingArgs) -> None:
+    """Reject agent/reward-model pairs the runner would silently mislabel."""
+    if args.reward_model_type not in REWARD_MODEL_TYPES:
+        raise ValueError(
+            f"Unknown reward_model_type: {args.reward_model_type!r}; expected "
+            f"one of {list(REWARD_MODEL_TYPES)}"
+        )
+    if args.agent_type == "dsa" and args.reward_model_type not in (
+        _DSA_REWARD_MODEL_TYPES
+    ):
+        raise ValueError(
+            "agent_type='dsa' supports reward_model_type in "
+            f"{sorted(_DSA_REWARD_MODEL_TYPES)}; got "
+            f"{args.reward_model_type!r}"
+        )
+
+
 def run(args: TrainingArgs) -> None:
     """Build environment and launch the configured agent to completion.
 
@@ -443,6 +469,7 @@ def run(args: TrainingArgs) -> None:
     over windows) and ImputeMissingRewardWrapper (to replace None rewards with
     0.0 so SAC always receives a numeric value).
     """
+    _validate_agent_reward_model(args)
     logging.basicConfig(
         format="%(asctime)s %(levelname)-8s %(message)s",
         level=logging.INFO,
@@ -773,6 +800,8 @@ def run_batch(
         ray_address: Ray cluster address for ray mode. None starts a local Ray instance.
     """
     logging.info("Launching %d experiment(s) in %s mode.", len(configs), mode)
+    for config in configs:
+        _validate_agent_reward_model(config)
     if mode == "ray":
         ray.init(address=ray_address)
         task_refs = [_run_remote.remote(args) for args in configs]
@@ -1098,7 +1127,7 @@ def parse_single_cli() -> Mapping[str, Any]:
         "--reward-model-type",
         type=str,
         default="dgra",
-        choices=["ircr", "dgra", "grd", "none"],
+        choices=list(REWARD_MODEL_TYPES),
         help="Reward model to use ('none' trains directly on delayed rewards)",
     )
     parser.add_argument(
