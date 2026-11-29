@@ -37,7 +37,7 @@ import logging
 import os
 import tempfile
 import time
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Type
 
 import numpy as np
 import ray
@@ -45,7 +45,7 @@ from stable_baselines3.common import base_class, callbacks
 from stable_baselines3.common import evaluation as sb3_evaluation
 
 from drmdp import core, envs, logger, ray_utils, rewdelay
-from drmdp.control import base, dgra, dsa, grd, hc, ircr
+from drmdp.control import base, dgra, diaster, dsa, grd, hc, ircr, rrd, rudder
 
 
 @dataclasses.dataclass(frozen=True)
@@ -64,7 +64,9 @@ class TrainingArgs:
         update_every_n_steps: Call reward_model.update() every N env steps.
             Only used when ``agent_type="sac"``.
         clear_buffer_on_update: Reset SAC's replay buffer after each reward
-            model update. Only used when ``agent_type="sac"``.
+            model update. Rejected for the "rudder" model, whose replay buffer
+            keeps an episode corpus that a reset would orphan. Only used when
+            ``agent_type="sac"``.
         reward_model_kwargs: Keyword arguments forwarded to the reward model
             constructor. Only used when ``agent_type="sac"``.
         num_steps: Total environment steps to train for.
@@ -254,12 +256,30 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
             and trajectory.replay_actions is not None
         ):
             actions = trajectory.replay_actions
-        est_rewards = self._reward_model.predict_transitions(
-            observations=trajectory.observations,
-            actions=actions,
-            next_observations=trajectory.next_observations,
-            terminals=trajectory.terminals,
-        )
+        extra_info: Dict[str, Any] = {}
+        if isinstance(self._reward_model, rudder.RUDDERRewardModel):
+            # Credits span a whole ordered episode, which a transition batch
+            # cannot express. Anchoring makes the credits sum to the return, so
+            # the predictor's own error is logged beside them.
+            prefix_credits = self._reward_model.episode_credits(
+                observations=trajectory.observations,
+                actions=actions,
+            )
+            est_rewards = self._reward_model.episode_credits(
+                observations=trajectory.observations,
+                actions=actions,
+                episode_return=trajectory.episode_return,
+            )
+            extra_info["return_prediction_error"] = trajectory.episode_return - float(
+                prefix_credits.sum()
+            )
+        else:
+            est_rewards = self._reward_model.predict_transitions(
+                observations=trajectory.observations,
+                actions=actions,
+                next_observations=trajectory.next_observations,
+                terminals=trajectory.terminals,
+            )
         info: Dict[str, Any] = {
             "sac_total_steps": self._last_episode_global_steps,
             "reward_model_total_steps": self._reward_model_total_steps,
@@ -268,6 +288,7 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
             "reward_model": dict(self._last_model_metrics),
             "elapsed_seconds": time.time() - self._start_time,
             "training_complete": training_complete,
+            **extra_info,
         }
         self._train_logger.log(
             episode=self._episode_count,
@@ -436,9 +457,18 @@ class StepEvalCallback(callbacks.BaseCallback):
         self._last_eval_steps = self.num_timesteps
 
 
-# The single list of reward model identifiers: add a model here, add its
-# branch in _make_reward_model, and it is accepted on the CLI and in specs.
-REWARD_MODEL_TYPES: Tuple[str, ...] = ("ircr", "dgra", "grd", "none")
+# The single list of reward model identifiers: a class here, plus "none",
+# is accepted on the CLI and in specs.
+_REWARD_MODEL_CLASSES: Mapping[str, Type[base.RewardModel]] = {
+    "ircr": ircr.IRCRRewardModel,
+    "dgra": dgra.DGRARewardModel,
+    "grd": grd.GRDRewardModel,
+    "rrd": rrd.RRDRewardModel,
+    "diaster": diaster.DiasterRewardModel,
+    "rudder": rudder.RUDDERRewardModel,
+}
+
+REWARD_MODEL_TYPES: Tuple[str, ...] = (*_REWARD_MODEL_CLASSES, "none")
 
 # _run_dsa builds a DGRARewardModel for every type other than "none", so a
 # type absent from this set would run as DGRA under a different label.
@@ -459,6 +489,11 @@ def _validate_agent_reward_model(args: TrainingArgs) -> None:
             "agent_type='dsa' supports reward_model_type in "
             f"{sorted(_DSA_REWARD_MODEL_TYPES)}; got "
             f"{args.reward_model_type!r}"
+        )
+    if args.reward_model_type == "rudder" and args.clear_buffer_on_update:
+        raise ValueError(
+            "clear_buffer_on_update is not supported with reward_model_type="
+            "'rudder': the reset would drop the episode corpus the buffer needs"
         )
 
 
@@ -523,6 +558,8 @@ def _run_sac(
     reward_model = _make_reward_model(args, env)
     if isinstance(reward_model, ircr.IRCRRewardModel):
         replay_buffer_class = ircr.IRCRReplayBuffer
+    elif isinstance(reward_model, rudder.RUDDERRewardModel):
+        replay_buffer_class = rudder.RUDDERReplayBuffer
     else:
         replay_buffer_class = base.RelabelingReplayBuffer
     sac = sbx.SAC(
@@ -752,36 +789,25 @@ def _make_reward_model(args: TrainingArgs, env: Any) -> Optional[base.RewardMode
 
     Args:
         args: Training configuration.
-        env: Wrapped Gymnasium environment; used to extract obs_dim and
-            action_dim for parametric models such as DGRA.
+        env: Wrapped Gymnasium environment; supplies obs_dim and action_dim.
+
+    Returns:
+        The model, or None for the "none" type.
+
+    Raises:
+        ValueError: If the type is not registered.
     """
-    if args.reward_model_type == "ircr":
-        obs_dim = int(np.prod(env.observation_space.shape))
-        action_dim = int(np.prod(env.action_space.shape))
-        return ircr.IRCRRewardModel(
-            obs_dim=obs_dim,
-            action_dim=action_dim,
-            **args.reward_model_kwargs,
-        )
-    if args.reward_model_type == "dgra":
-        obs_dim = int(np.prod(env.observation_space.shape))
-        action_dim = int(np.prod(env.action_space.shape))
-        return dgra.DGRARewardModel(
-            obs_dim=obs_dim,
-            action_dim=action_dim,
-            **args.reward_model_kwargs,
-        )
-    if args.reward_model_type == "grd":
-        obs_dim = int(np.prod(env.observation_space.shape))
-        action_dim = int(np.prod(env.action_space.shape))
-        return grd.GRDRewardModel(
-            obs_dim=obs_dim,
-            action_dim=action_dim,
-            **args.reward_model_kwargs,
-        )
     if args.reward_model_type == "none":
         return None
-    raise ValueError(f"Unknown reward_model_type: {args.reward_model_type!r}")
+    if args.reward_model_type not in _REWARD_MODEL_CLASSES:
+        raise ValueError(f"Unknown reward_model_type: {args.reward_model_type!r}")
+    obs_dim = int(np.prod(env.observation_space.shape))
+    action_dim = int(np.prod(env.action_space.shape))
+    return _REWARD_MODEL_CLASSES[args.reward_model_type](
+        obs_dim=obs_dim,
+        action_dim=action_dim,
+        **args.reward_model_kwargs,
+    )
 
 
 def run_batch(

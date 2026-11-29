@@ -16,7 +16,7 @@ import gymnasium as gym
 import numpy as np
 import pytest
 
-from drmdp.control import base, dgra, ircr, runner
+from drmdp.control import base, dgra, diaster, ircr, rrd, rudder, runner
 
 
 class TestRewardModelUpdateCallback:
@@ -898,6 +898,57 @@ class TestMakeRewardModel:
         assert result.shape == (4,)
 
 
+class TestMakeRewardModelReturnDecomposition:
+    @pytest.fixture()
+    def pendulum_env(self):
+        env = gym.make("Pendulum-v1")
+        yield env
+        env.close()
+
+    @pytest.mark.parametrize(
+        ("reward_model_type", "expected_type"),
+        [
+            ("rrd", rrd.RRDRewardModel),
+            ("diaster", diaster.DiasterRewardModel),
+            ("rudder", rudder.RUDDERRewardModel),
+        ],
+    )
+    def test_type_returns_instance_reading_buffer_actions(
+        self, tmp_path, pendulum_env, reward_model_type, expected_type
+    ):
+        """Each new type builds its model and relabels on buffer-space actions."""
+        args = _make_model_args(tmp_path, reward_model_type)
+        model = runner._make_reward_model(args, pendulum_env)
+
+        assert isinstance(model, expected_type)
+        assert model.uses_replay_actions is True
+
+    def test_models_answer_with_pendulum_dimensions(self, tmp_path, pendulum_env):
+        """Pendulum's three observation and one action dimensions reach the models."""
+        observations = np.zeros((4, 3), dtype=np.float32)
+        next_observations = np.ones((4, 3), dtype=np.float32)
+        actions = np.zeros((4, 1), dtype=np.float32)
+        terminals = np.zeros(4, dtype=np.float32)
+
+        rrd_model = runner._make_reward_model(
+            _make_model_args(tmp_path, "rrd"), pendulum_env
+        )
+        diaster_model = runner._make_reward_model(
+            _make_model_args(tmp_path, "diaster"), pendulum_env
+        )
+        rudder_model = runner._make_reward_model(
+            _make_model_args(tmp_path, "rudder"), pendulum_env
+        )
+
+        assert rrd_model.predict_transitions(
+            observations, actions, next_observations, terminals
+        ).shape == (4,)
+        assert diaster_model.predict(observations, actions, terminals).shape == (4,)
+        assert rudder_model.episode_credits(
+            observations, actions, episode_return=1.0
+        ).shape == (4,)
+
+
 class TestValidateAgentRewardModel:
     @pytest.mark.parametrize("reward_model_type", runner.REWARD_MODEL_TYPES)
     def test_listed_type_with_sac_is_accepted(self, tmp_path, reward_model_type: str):
@@ -906,15 +957,89 @@ class TestValidateAgentRewardModel:
 
     def test_unlisted_type_raises_value_error(self, tmp_path):
         """A type absent from REWARD_MODEL_TYPES fails before any training."""
-        args = _validation_args(tmp_path, "sac", "rrd")
+        args = _validation_args(tmp_path, "sac", "not_a_model")
         with pytest.raises(ValueError, match="Unknown reward_model_type"):
             runner._validate_agent_reward_model(args)
+
+    def test_return_decomposition_types_with_sac_are_accepted(self, tmp_path):
+        """The three new arms need no special handling beyond their branches."""
+        for reward_model_type in ("rrd", "diaster", "rudder"):
+            args = _validation_args(tmp_path, "sac", reward_model_type)
+            runner._validate_agent_reward_model(args)
+
+    def test_hc_ignores_the_reward_model_type(self, tmp_path):
+        """_run_hc builds no reward model, and the campaign's arms inherit ircr."""
+        args = _validation_args(tmp_path, "hc", "ircr")
+        runner._validate_agent_reward_model(args)
+
+    def test_rudder_with_buffer_reset_raises_value_error(self, tmp_path):
+        """A buffer reset would drop the episode corpus RUDDER reads."""
+        args = _validation_args(tmp_path, "sac", "rudder", clear_buffer_on_update=True)
+        with pytest.raises(ValueError, match="clear_buffer_on_update"):
+            runner._validate_agent_reward_model(args)
+
+    def test_rudder_without_buffer_reset_is_accepted(self, tmp_path):
+        """The supported configuration raises nothing."""
+        args = _validation_args(tmp_path, "sac", "rudder")
+        runner._validate_agent_reward_model(args)
 
     def test_dsa_with_sac_only_model_raises_value_error(self, tmp_path):
         """_run_dsa would build a DGRA model, so other types are rejected."""
         args = _validation_args(tmp_path, "dsa", "ircr")
         with pytest.raises(ValueError, match="agent_type='dsa' supports"):
             runner._validate_agent_reward_model(args)
+
+
+class TestRudderEpisodeLogging:
+    def test_logged_return_conserves_and_reports_predictor_error(self):
+        """The log carries G and the predictor error that anchoring hides."""
+        model = rudder.RUDDERRewardModel(obs_dim=3, action_dim=1, hidden_dim=4, seed=0)
+        train_logger = _MockLogger()
+        callback = _build_callback(
+            reward_model=model, update_every=1000, train_logger=train_logger
+        )
+        sac = _make_mock_sac(obs_dim=3)
+        rewards = [1.0, 2.0, 3.0]
+
+        for step_idx, reward in enumerate(rewards):
+            _step_callback(
+                callback,
+                sac,
+                obs_before=np.full(3, step_idx, dtype=np.float32),
+                action=np.zeros(1, dtype=np.float32),
+                reward=reward,
+                done=step_idx == len(rewards) - 1,
+                num_timesteps=step_idx + 1,
+            )
+
+        info = train_logger.log_calls[0]["info"]
+        trajectory = callback._last_episode_trajectory
+        prefix_credits = model.episode_credits(
+            trajectory.observations, trajectory.actions
+        )
+        assert info["estimated_return"] == pytest.approx(sum(rewards), abs=1e-5)
+        assert info["return_prediction_error"] == pytest.approx(
+            sum(rewards) - float(prefix_credits.sum()), abs=1e-5
+        )
+
+
+class TestPilotSpec:
+    def test_pilot_spec_expands_to_the_three_arms(self):
+        """The pilot spec runs one config per new reward model on Pendulum."""
+        configs = runner._load_configs("specs/control-pilot-return-decomposition.json")
+
+        assert [config.reward_model_type for config in configs] == [
+            "rrd",
+            "diaster",
+            "rudder",
+        ]
+        assert {config.env for config in configs} == {"Pendulum-v1"}
+        assert {config.num_steps for config in configs} == {60000}
+        assert [config.exp_name for config in configs] == [
+            "exp-000",
+            "exp-001",
+            "exp-002",
+        ]
 
 
 class TestResolveDelayBounds:
@@ -1718,9 +1843,8 @@ class _MockLogger:
         )
 
 
-def _validation_args(
-    output_dir: Any, agent_type: str, reward_model_type: str
-) -> runner.TrainingArgs:
+def _make_model_args(output_dir: Any, reward_model_type: str) -> runner.TrainingArgs:
+    """TrainingArgs for exercising _make_reward_model on Pendulum dimensions."""
     return runner.TrainingArgs(
         env="Pendulum-v1",
         min_delay=2,
@@ -1730,6 +1854,31 @@ def _validation_args(
         reward_model_kwargs={},
         update_every_n_steps=100,
         clear_buffer_on_update=False,
+        num_steps=100,
+        sac_kwargs={"buffer_size": 100, "batch_size": 32, "gradient_steps": 1},
+        log_episode_frequency=1,
+        output_dir=str(output_dir),
+        exp_name="exp-000",
+        run_id=0,
+        seed=None,
+    )
+
+
+def _validation_args(
+    output_dir: Any,
+    agent_type: str,
+    reward_model_type: str,
+    clear_buffer_on_update: bool = False,
+) -> runner.TrainingArgs:
+    return runner.TrainingArgs(
+        env="Pendulum-v1",
+        min_delay=2,
+        max_delay=3,
+        env_kwargs={"max_episode_steps": 50},
+        reward_model_type=reward_model_type,
+        reward_model_kwargs={},
+        update_every_n_steps=100,
+        clear_buffer_on_update=clear_buffer_on_update,
         num_steps=100,
         sac_kwargs={"buffer_size": 100, "batch_size": 32, "gradient_steps": 1},
         log_episode_frequency=1,
