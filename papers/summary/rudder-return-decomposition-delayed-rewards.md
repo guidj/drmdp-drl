@@ -709,15 +709,15 @@ By decomposing $Q(s_t, a_t) = \text{contrib}_t + 0$ (making future expected rewa
 
 ### Official Implementation
 
-**Repository:** https://github.com/ml-jku/rudder
+**Repository:** https://github.com/ml-jku/rudder — holds a README and the NeurIPS poster only; it contains no code (verified 2026-11-29).
 
-**Framework:** Python with TensorFlow/PyTorch
+**Code lives in two repositories**, both cloned under `papers/reference-code/`:
+- `rudder-demo` (`ml-jku/rudder-demonstration-code`): the watch-repair demonstration; `rudder.py` divides the LSTM target by `return_scaling` (`returns = torch.sum(rewards_var, 1, keepdim=True) / self.return_scaling`, `rudder.py:93`) and multiplies each redistributed per-step reward back by the same constant (`rudder.py:71`), so the policy trains in the environment's reward scale.
+- `baselines-rudder` (`ml-jku/baselines-rudder`): the Atari PPO implementation, TensorFlow 1.x; `baselines/ppo2_rudder/{ppo2_rudder.py, reward_redistribution.py, lessons_buffer.py, run_atari.py}`.
 
-**Organization:**
-- Main algorithm implementation
-- Experimental scripts
-- Atari integration
-- Gridworld environments
+**Reward scaling** (verified against the paper appendix): the Atari experiments scale rewards by $r_{\mathrm{new}} = 10 r / g_i^{\max}$ with $g_i^{\max} = \max_{1 \le j \le i} |g_j|$ (Eq. A266), applied to the PPO baseline and RUDDER alike, so one hyperparameter set serves every game; appendix A5 states RUDDER works with no rescaling, with several rescalings and with the sign function.
+
+**Framework:** TensorFlow 1.x (Atari implementation), PyTorch (demonstration code)
 
 **License:** Open source (specific license available in repository)
 

@@ -651,38 +651,30 @@ The paper empirically validates Theorem 1 by measuring:
 
 **Repository:** https://github.com/stilwell-git/randomized-return-decomposition
 
+**Verified against the local clone** (`papers/reference-code/rrd`, 2026-11-29): TensorFlow 1.x (`tf.placeholder`, `tf.contrib`), not PyTorch, with no pinned requirements file.
+
 **Key files:**
-- `rrd/reward_model.py`: Reward network $R_\theta$ implementation
-- `rrd/trainer.py`: RRD training loop
-- `rrd/buffer.py`: Trajectory replay buffer
-- `rrd/sampler.py`: Subsequence sampling utilities
-- `agents/sac.py`: Modified SAC with redistributed rewards
+- `algorithm/rrd.py`: the randomized objective; the SAC reward input is replaced by the reward-network prediction under `stop_gradient`
+- `algorithm/replay_buffer/mujoco_buffer/rrd_buffer.py`: trajectory store; each regression sample's label is the episode's mean per-step reward $G/T$ (`sum_rews/self.length`)
+- `learner/mujoco.py`, `learner/atari.py`: training loops
+- `envs/ep_rews.py`: episodic-reward wrapper (the summed reward is delivered at episode end)
+- `common.py`: argument defaults; `rews_scale` clips dense per-step rewards in the Atari path only
+- `algorithm/ircr.py`, `algorithm/replay_buffer/mujoco_buffer/ircr_buffer.py`: the authors' IRCR baseline
 
-**Dependencies:**
-- PyTorch >= 1.7.0
-- OpenAI Gym >= 0.17.0
-- MuJoCo >= 2.0
-- NumPy >= 1.19.0
-- TensorBoard (for logging)
+**Dependencies:** TensorFlow 1.x, gym, MuJoCo, NumPy.
 
-### Code Structure
+### Code Structure (verified)
 
 ```
 randomized-return-decomposition/
-├── rrd/
-│   ├── reward_model.py       # R_θ network definition
-│   ├── trainer.py             # Algorithm 1 implementation
-│   ├── buffer.py              # Trajectory storage
-│   └── sampler.py             # Subsequence sampling
-├── agents/
-│   ├── sac.py                 # SAC with redistributed rewards
-│   ├── ppo.py                 # PPO variant
-│   └── base.py                # Common RL interface
-├── envs/
-│   └── wrappers.py            # Sparse reward wrappers
-├── configs/
-│   └── halfcheetah.yaml       # Hyperparameters
-└── main.py                    # Training script
+├── algorithm/
+│   ├── rrd.py, ircr.py
+│   ├── basis_alg/{base,dqn,ddpg,td3,sac}.py
+│   └── replay_buffer/{mujoco_buffer,atari_buffer}/
+├── envs/{ep_rews,normal_mujoco,normal_atari}.py
+├── learner/{mujoco,atari}.py
+├── train.py, test.py, common.py
+└── utils/{os_utils,tf_utils}.py
 ```
 
 ### Integration with Existing Codebase

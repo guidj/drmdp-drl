@@ -137,7 +137,10 @@
           "reward_model_type": "rrd"
         },
         {
-          "reward_model_type": "diaster"
+          "reward_model_type": "diaster",
+          "reward_model_kwargs": {
+            "return_scale": 10.0
+          }
         },
         {
           "reward_model_type": "rudder",
@@ -286,7 +289,10 @@
           "reward_model_type": "rrd"
         },
         {
-          "reward_model_type": "diaster"
+          "reward_model_type": "diaster",
+          "reward_model_kwargs": {
+            "return_scale": 10.0
+          }
         },
         {
           "reward_model_type": "rudder",
@@ -435,7 +441,10 @@
           "reward_model_type": "rrd"
         },
         {
-          "reward_model_type": "diaster"
+          "reward_model_type": "diaster",
+          "reward_model_kwargs": {
+            "return_scale": 10.0
+          }
         },
         {
           "reward_model_type": "rudder",
@@ -584,7 +593,10 @@
           "reward_model_type": "rrd"
         },
         {
-          "reward_model_type": "diaster"
+          "reward_model_type": "diaster",
+          "reward_model_kwargs": {
+            "return_scale": 10.0
+          }
         },
         {
           "reward_model_type": "rudder",

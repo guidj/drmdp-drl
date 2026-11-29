@@ -31,14 +31,14 @@ The proposal is a three-stage pipeline: collect aggregate trajectories, estimate
 | GRD (Generative Return Decomposition) | reward model | causal masks + dynamics NLL; the policy trains on masked observations | Zhang et al., 2023 | implemented; in campaign |
 | HC (history/current decomposition) | control agent | $Q^H(h_t) + Q^C(s_t, a_t)$ learned directly from delayed rewards | Han et al., 2022 | implemented; in campaign |
 | DSA (Delayed State Attention) | control agent | history latent $z$ with $Q([s_t, z_t], a_t)$; reward model relabels at sample time (DGRA, or `none`) | this project | implemented; in campaign |
-| RUDDER, RRD, Diaster | reward models | return redistribution | 2019 / 2022 / 2024 | planned, unimplemented |
+| RUDDER, RRD, Diaster | reward models | return redistribution: LSTM prefix differences with last-step return correction (RUDDER), randomized subsequence regression on $G/T$ (RRD), one-cut sub-trajectory scores (Diaster) | Arjona-Medina et al. 2019; Ren et al. 2022; Lin et al. 2024 | implemented; in campaign; reference repos cloned under `papers/reference-code/` |
 
 All rows except O0-O4 are wired into the control loop via `--reward-model-type` and `--agent-type`.
 
 ### Experiment Campaign
 
-- **Spec**: `specs/control-batch.json` — 4 environments (Pendulum-v1, InvertedPendulum-v5, Reacher-v5, HalfCheetah-v5) × 8 arms = 32 configs; delay uniform in $[15, 20]$; 60k steps (Pendulum), 300k (Reacher), 1M (InvertedPendulum, HalfCheetah); 5 runs per config.
-- **Arms**: `none` (zero-impute), `ircr`, `dgra`, `grd`, `hc`, `dsa`+`dgra` with `per_interval`, `dsa`+`dgra` with `sliding_window`, `dsa`+`none`.
+- **Spec**: `specs/control-batch.json` — 4 environments (Pendulum-v1, InvertedPendulum-v5, Reacher-v5, HalfCheetah-v5) × 11 arms = 44 configs; delay uniform in $[15, 20]$; 60k steps (Pendulum), 300k (Reacher), 1M (InvertedPendulum, HalfCheetah); 5 runs per config.
+- **Arms**: `none` (zero-impute), `ircr`, `dgra`, `grd`, `hc`, `dsa`+`dgra` with `per_interval`, `dsa`+`dgra` with `sliding_window`, `dsa`+`none`, `rrd`, `diaster` (`return_scale` 10), `rudder` (`return_scale` 100/100/10/1000 by environment).
 - **Launch**: cluster via `bin/sh/rjobs/control-batch.sh` (`--mode ray`); local via `--mode local`; see "Running Experiments".
 - **Outputs**: `<output_dir>/<env>/<exp-NNN>/<run-NNN>`, with `experiment-params.json` per run.
 - **Non-stationary variants**: `--non-stationary`; MuJoCo wrappers vary mass and friction per episode and oscillate gravity per step, classic-control wrappers vary environment parameters per episode; report: `agents/analyses/2026-05-25-non-stationary-envs-report.md`.
@@ -51,7 +51,7 @@ Ranked by claim dependency: questions that block the paper's claims (RQ1, RQ3) p
 1. **Does grounded estimation improve control?** (RQ1) `dgra` vs `ircr` vs `none` arms at matched budgets; O-series window-aggregate RMSE via `eval_est_oN.py`.
 2. **Does interleaved estimation overcome one-shot estimation bias?** (RQ3) reward models updated during control (relabeling at sample time) versus estimators trained once on a fixed dataset.
 3. **Do estimation and control need different encodings?** (RQ2) `dsa`+`none` vs `none` isolates the history encoder's effect on the policy; `per_interval` vs `sliding_window`; GRD's masked observations.
-4. **How do decomposition baselines compare?** RUDDER, RRD, Diaster are unimplemented (`agents/plans/2026-05-11-rudder-rrd-diaster.md`); their absence blocks the paper's comparison table.
+4. **How do decomposition baselines compare?** RUDDER, RRD, Diaster are implemented and in the campaign (`agents/plans/2026-11-27-add-reward-model-rrd-diaster-rudder.md`); on Pendulum `rrd` and `rudder` score below `none` (`agents/analyses/2026-11-27-return-decomposition-control.md`), so the comparison table waits on the other three environments and on diagnosing those two arms.
 5. **Optimality analysis.** Show LEAST yields a return-equivalent MDP by adapting the RUDDER and Diaster proofs.
 6. **Robustness and scale.** Non-stationary dynamics; transfer beyond HalfCheetah.
 

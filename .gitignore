@@ -122,3 +122,6 @@ out
 # can override explicitly
 pg/
 runs/
+
+# Reference implementation clones (papers/reference-code/)
+papers/reference-code/

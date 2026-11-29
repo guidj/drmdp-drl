@@ -535,13 +535,18 @@ $$
 
 **Language**: Python
 
+**Verified against the local clone** (`papers/reference-code/diaster`, 2026-11-29):
+
+- Layout: `agent/diaster_ac.py` (SAC agent owning both reward networks), `component/reward.py` (`RNNReward` GRU with a mean/log-variance head, `MLPReward` for steps), `runner/ac_trainer.py`, `config/mujoco/*.yml`, `main.py`, `env/mujoco_env.py`, `utils/replay_buffer.py`.
+- Return scaling: the episodic-return label is $\sum_t r_t/\mathrm{return\_scale}+\mathrm{return\_shift}$ (`agent/diaster_ac.py:107,135`), with `return_scale` 10 for Hopper, Walker2d, Swimmer, Humanoid and InvertedPendulum and 500 for HumanoidStandup (`config/mujoco/*.yml`; `main.py` defaults `return_scale` 10, `return_shift` 0). The paper does not report the divisor.
+- The step-wise predictions enter the SAC Q-target directly and are never rescaled (`agent/diaster_ac.py:168,171`), so the policy trains in the scaled reward space.
+
 ### Framework & Dependencies
 
-**Core Dependencies**:
-- PyTorch (neural networks)
-- MuJoCo (physics simulation)
-- D4RL (benchmark environments)
-- NumPy (numerical operations)
+**Core Dependencies** (from `requirements.txt`, verified):
+- gym 0.23.1, NumPy, tqdm, matplotlib, setproctitle
+- PyTorch (imported throughout, absent from `requirements.txt`)
+- MuJoCo through gym
 
 ### RL Algorithm Integration
 
