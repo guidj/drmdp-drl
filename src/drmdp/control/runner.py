@@ -138,6 +138,8 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
 
         self._episode_obs: List[np.ndarray] = []
         self._episode_actions: List[np.ndarray] = []
+        self._episode_replay_actions: List[np.ndarray] = []
+        self._episode_next_obs: List[np.ndarray] = []
         self._episode_rewards: List[float] = []
         self._episode_terminals: List[bool] = []
         self._episode_infos: List[Mapping[str, Any]] = []
@@ -163,12 +165,24 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
     def _on_step(self) -> bool:
         obs_before = self.model._last_obs[0]
         action = self.locals["actions"][0]
+        # SB3 passes the env-space action to env.step and stores the scaled
+        # action in its replay buffer; new_obs is the observation after the
+        # step, which resets on a terminal step with the next episode's first
+        # state.
+        buffer_action = self.locals.get("buffer_actions", self.locals["actions"])[0]
+        new_obs = self.locals.get("new_obs", self.model._last_obs)[0]
         reward = float(self.locals["rewards"][0])
         done = bool(self.locals["dones"][0])
         info = dict(self.locals["infos"][0])
 
+        next_obs = np.asarray(new_obs, dtype=np.float32)
+        if done and "terminal_observation" in info:
+            next_obs = np.asarray(info["terminal_observation"], dtype=np.float32)
+
         self._episode_obs.append(obs_before.copy())
         self._episode_actions.append(action.copy())
+        self._episode_replay_actions.append(buffer_action.copy())
+        self._episode_next_obs.append(next_obs.copy())
         self._episode_rewards.append(reward)
         self._episode_terminals.append(done)
         self._episode_infos.append(info)
@@ -204,6 +218,8 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
             terminals=np.array(self._episode_terminals),
             infos=tuple(self._episode_infos),
             episode_return=float(sum(self._episode_rewards)),
+            next_observations=np.stack(self._episode_next_obs),
+            replay_actions=np.stack(self._episode_replay_actions),
         )
         self._pending_trajectories.append(trajectory)
         self._episode_count += 1
@@ -222,6 +238,8 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
 
         self._episode_obs = []
         self._episode_actions = []
+        self._episode_replay_actions = []
+        self._episode_next_obs = []
         self._episode_rewards = []
         self._episode_terminals = []
         self._episode_infos = []
@@ -229,10 +247,18 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
 
     def _log_episode(self, training_complete: bool = False) -> None:
         assert self._last_episode_trajectory is not None
-        est_rewards = self._reward_model.predict(
-            self._last_episode_trajectory.observations,
-            self._last_episode_trajectory.actions,
-            self._last_episode_trajectory.terminals,
+        trajectory = self._last_episode_trajectory
+        actions = trajectory.actions
+        if (
+            self._reward_model.uses_replay_actions
+            and trajectory.replay_actions is not None
+        ):
+            actions = trajectory.replay_actions
+        est_rewards = self._reward_model.predict_transitions(
+            observations=trajectory.observations,
+            actions=actions,
+            next_observations=trajectory.next_observations,
+            terminals=trajectory.terminals,
         )
         info: Dict[str, Any] = {
             "sac_total_steps": self._last_episode_global_steps,

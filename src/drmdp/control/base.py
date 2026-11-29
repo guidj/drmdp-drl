@@ -26,6 +26,14 @@ class Trajectory:
             ``delay``, ``segment``, ``segment_step`` (from
             ``DelayedRewardWrapper``).
         episode_return: Sum of env_rewards over the episode.
+        next_observations: Observation returned by the step that follows each
+            entry of ``observations``; on a terminal step, the terminal
+            observation read before the environment resets. None for
+            trajectories recorded before this field existed.
+        replay_actions: Actions in the coordinates SAC's replay buffer stores,
+            which is what ``RelabelingReplayBuffer`` samples. ``actions`` holds
+            the values passed to ``env.step``. None for trajectories recorded
+            before this field existed.
     """
 
     observations: np.ndarray
@@ -34,10 +42,21 @@ class Trajectory:
     terminals: np.ndarray
     infos: Sequence[Mapping[str, Any]]
     episode_return: float
+    next_observations: Optional[np.ndarray] = None
+    replay_actions: Optional[np.ndarray] = None
 
 
 class RewardModel(ABC):
-    """Abstract base class for reward estimation/redistribution models."""
+    """Abstract base class for reward estimation/redistribution models.
+
+    Attributes:
+        uses_replay_actions: True when ``predict`` expects actions in the
+            coordinates SAC's replay buffer samples rather than the values
+            passed to ``env.step``. Models that regress rewards on actions set
+            this; the callback then logs predictions on ``replay_actions``.
+    """
+
+    uses_replay_actions: bool = False
 
     @abstractmethod
     def predict(
@@ -71,6 +90,32 @@ class RewardModel(ABC):
         Returns:
             Mapping of metric names to scalar values (e.g. buffer_size, loss).
         """
+
+    def predict_transitions(
+        self,
+        observations: np.ndarray,
+        actions: np.ndarray,
+        next_observations: Optional[np.ndarray],
+        terminals: np.ndarray,
+    ) -> np.ndarray:
+        """Predict per-step rewards for transitions that carry successors.
+
+        Replay passes the successor of every sampled transition. Models that
+        read the successor override this method; the default ignores it and
+        falls back to ``predict``.
+
+        Args:
+            observations: Observations before each action, shape (T, obs_dim).
+            actions: Actions taken, shape (T, action_dim).
+            next_observations: Successor observations, shape (T, obs_dim), or
+                None when the caller has none.
+            terminals: Episode-end flags, shape (T,).
+
+        Returns:
+            Per-step reward estimates, shape (T,).
+        """
+        del next_observations
+        return self.predict(observations, actions, terminals)
 
     @property
     def obs_mask(self) -> Optional[np.ndarray]:
@@ -123,9 +168,10 @@ class RelabelingReplayBuffer(buffers.ReplayBuffer):
         batch = super().sample(batch_size, env)
         if self.reward_model is None:
             return batch
-        new_rewards = self.reward_model.predict(
+        new_rewards = self.reward_model.predict_transitions(
             observations=batch.observations.cpu().numpy(),
             actions=batch.actions.cpu().numpy(),
+            next_observations=batch.next_observations.cpu().numpy(),
             terminals=batch.dones.cpu().numpy().squeeze(-1),
         )
         relabeled = torch.as_tensor(

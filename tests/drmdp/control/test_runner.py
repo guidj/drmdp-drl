@@ -232,6 +232,42 @@ class TestRewardModelUpdateCallback:
         assert train_logger.log_calls[0]["info"]["elapsed_seconds"] >= 0.0
 
 
+class TestRewardModelUpdateCallbackTransitions:
+    def test_successors_and_buffer_actions_recorded_per_episode(self):
+        """Terminal steps record the terminal observation, not the reset state."""
+        model = _TrackingRewardModel()
+        callback = _build_callback(reward_model=model, update_every=1000)
+        sac = _make_mock_sac(obs_dim=2)
+        steps = [
+            # (obs_before, new_obs, terminal_obs, env action, buffer action, done)
+            ([0.0, 0.0], [1.0, 1.0], None, 2.0, 1.0, False),
+            ([1.0, 1.0], [9.0, 9.0], [2.0, 2.0], 4.0, 2.0, True),
+        ]
+        for step_idx, (before, after, terminal, env_act, buf_act, done) in enumerate(
+            steps, start=1
+        ):
+            sac._last_obs = np.array([before], dtype=np.float32)
+            callback.model = sac
+            info = {"terminal_observation": np.array(terminal)} if terminal else {}
+            callback.locals = {
+                "actions": np.array([[env_act]], dtype=np.float32),
+                "buffer_actions": np.array([[buf_act]], dtype=np.float32),
+                "new_obs": np.array([after], dtype=np.float32),
+                "rewards": np.array([1.0]),
+                "dones": np.array([done]),
+                "infos": [info],
+            }
+            callback.num_timesteps = step_idx
+            callback._on_step()
+
+        trajectory = callback._pending_trajectories[0]
+        np.testing.assert_allclose(
+            trajectory.next_observations, [[1.0, 1.0], [2.0, 2.0]]
+        )
+        np.testing.assert_allclose(trajectory.actions, [[2.0], [4.0]])
+        np.testing.assert_allclose(trajectory.replay_actions, [[1.0], [2.0]])
+
+
 class TestRun:
     @pytest.fixture()
     def output_dir(self):

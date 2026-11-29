@@ -16,8 +16,9 @@ Windows are extracted from completed episode trajectories using the
 per-step ``infos[t]["interval_end"]`` flag injected by
 ``ImputeMissingRewardWrapper``.  A ``True`` flag marks the end of a delay
 interval; the corresponding ``env_rewards[t]`` provides the aggregate
-reward label.  Partial windows at episode termination (where no aggregate
-reward was received) are discarded.
+reward label.  ``DelayedRewardWrapper`` closes the final window at an episode
+end, so windows partition each complete episode; a tail without a flag is
+discarded.
 """
 
 import dataclasses

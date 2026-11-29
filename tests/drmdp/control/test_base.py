@@ -59,6 +59,36 @@ class MaskingRewardModel(base.RewardModel):
         return self._obs_mask
 
 
+class _SuccessorRecordingModel(base.RewardModel):
+    """Reward model that records the successors passed to predict_transitions."""
+
+    def __init__(self):
+        self.seen_next_observations: Optional[np.ndarray] = None
+
+    def predict(
+        self,
+        observations: np.ndarray,
+        actions: np.ndarray,
+        terminals: np.ndarray,
+    ) -> np.ndarray:
+        del actions, terminals
+        return np.zeros(len(observations), dtype=np.float32)
+
+    def predict_transitions(
+        self,
+        observations: np.ndarray,
+        actions: np.ndarray,
+        next_observations: Optional[np.ndarray],
+        terminals: np.ndarray,
+    ) -> np.ndarray:
+        self.seen_next_observations = next_observations
+        return self.predict(observations, actions, terminals)
+
+    def update(self, trajectories: Sequence[base.Trajectory]) -> Mapping[str, float]:
+        del trajectories
+        return {}
+
+
 def _make_buffer(
     obs_dim: int,
     act_dim: int,
@@ -187,6 +217,30 @@ class TestRelabelingReplayBuffer:
         _fill_buffer(buf, n_transitions=20, obs_dim=2, act_dim=1, reward_value=3.0)
         batch = buf.sample(batch_size=8)
         assert batch.rewards.shape == (8, 1)
+
+
+class TestPredictTransitions:
+    def test_default_delegates_to_predict(self):
+        """Models that ignore successors return predict()'s output unchanged."""
+        model = ConstantRewardModel(3.0)
+        preds = model.predict_transitions(
+            observations=np.zeros((4, 2), dtype=np.float32),
+            actions=np.zeros((4, 1), dtype=np.float32),
+            next_observations=None,
+            terminals=np.zeros(4, dtype=bool),
+        )
+        np.testing.assert_allclose(preds, np.full(4, 3.0, dtype=np.float32))
+
+    def test_sample_passes_successors_to_predict_transitions(self):
+        """Replay hands each sampled successor to the reward model."""
+        model = _SuccessorRecordingModel()
+        buf = _make_buffer(obs_dim=2, act_dim=1, capacity=64, reward_model=model)
+        _fill_buffer(buf, 32, obs_dim=2, act_dim=1, reward_value=1.0)
+
+        buf.sample(batch_size=8)
+
+        assert model.seen_next_observations is not None
+        assert model.seen_next_observations.shape == (8, 2)
 
 
 class TestRelabelingReplayBufferWithMask:

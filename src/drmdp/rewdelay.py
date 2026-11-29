@@ -303,6 +303,8 @@ class DelayedRewardWrapper(gym.Wrapper, SupportsName):
     Emits rewards following a delayed aggregation schedule.
     Rewards at the end of the reward window correspond
     to the sum of rewards in the window.
+    Termination or truncation closes the window early, emitting the sum of
+    the rewards collected so far, so no reward is lost at an episode end.
     In the remaining steps, no reward is emitted (`None`).
     """
 
@@ -328,8 +330,8 @@ class DelayedRewardWrapper(gym.Wrapper, SupportsName):
         segment = self.segment
         segment_step = self.segment_step
         delay = self.delay
-        final_segment_step = self.segment_step == self.delay - 1
-        if final_segment_step:
+        window_closed = self.segment_step == self.delay - 1 or bool(term or trunc)
+        if window_closed:
             # reset segment
             self.segment += 1
             self.segment_step = -1
@@ -351,7 +353,7 @@ class DelayedRewardWrapper(gym.Wrapper, SupportsName):
                 "segment_step": segment_step,
                 # Provide the next delay on the final step
                 # and omit otherwise
-                "next_delay": self.delay if final_segment_step else None,
+                "next_delay": self.delay if window_closed else None,
             },
         )
 

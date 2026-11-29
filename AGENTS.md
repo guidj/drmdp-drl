@@ -111,7 +111,7 @@ make tox       # Run all CI checks
 
 **Reward Delay Mechanisms** (`rewdelay.py`):
 - `FixedDelay`, `UniformDelay`, `ClippedPoissonDelay`: Delay sampling strategies
-- `DelayedRewardWrapper`: Gym wrapper that emits delayed aggregate rewards at window end, `None` otherwise
+- `DelayedRewardWrapper`: Gym wrapper that emits delayed aggregate rewards at window end and flushes a partial window at termination or truncation, `None` otherwise
 - `ImputeMissingRewardWrapper`: Replaces `None` rewards with imputed values
 - `DataBuffer`: Replay buffer with capacity limits and accumulation modes (first/latest)
 

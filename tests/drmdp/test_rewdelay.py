@@ -95,7 +95,7 @@ def test_delayed_reward_wrapper_with_fixed_delay_step():
 
 
 def test_delayed_reward_wrapper_with_fixed_delay_reset():
-    env = DummyEnv()
+    env = DummyEnv(term_steps=100)
     wrapped = rewdelay.DelayedRewardWrapper(env, reward_delay=rewdelay.FixedDelay(2))
 
     wrapped.reset()
@@ -180,11 +180,11 @@ def test_delayed_reward_wrapper_with_poisson_delay_step(monkeypatch):
     assert (reward, term, trunc) == (3, False, False)
     assert info == {"delay": 3, "segment": 0, "segment_step": 2, "next_delay": 2}
 
-    # Ep 1, Seg 2, Step 1
+    # Ep 1, Seg 2, Step 1: the episode ends, so the partial window is flushed
     obs, reward, term, trunc, info = wrapped.step(0)
     np.testing.assert_array_equal(obs, np.array([4, 4, 4]))
-    assert (reward, term, trunc) == (None, True, False)
-    assert info == {"delay": 2, "segment": 1, "segment_step": 0, "next_delay": None}
+    assert (reward, term, trunc) == (1, True, False)
+    assert info == {"delay": 2, "segment": 1, "segment_step": 0, "next_delay": 2}
 
     # Reset after termination
     wrapped.reset()
@@ -535,3 +535,70 @@ class TestImputeMissingRewardWrapper:
         # DummyEnv always returns 1.0; aggregate over 3 steps = 3.0.
         assert reward == 3.0
         assert info["interval_end"] is True
+
+
+# ---------------------------------------------------------------------------
+# TestDelayedRewardWrapperEpisodeEnd
+# ---------------------------------------------------------------------------
+
+
+class TestDelayedRewardWrapperEpisodeEnd:
+    """Tests for window flushing at termination and truncation."""
+
+    def test_terminated_episode_flushes_partial_window(self):
+        """A terminal step inside a window emits the rewards collected so far."""
+        env = DummyEnv(term_steps=3)
+        wrapped = rewdelay.DelayedRewardWrapper(
+            env, reward_delay=rewdelay.FixedDelay(2)
+        )
+        wrapped.reset()
+
+        _, reward, term, _, _ = wrapped.step(0)
+        assert (reward, term) == (None, False)
+
+        _, reward, term, _, _ = wrapped.step(0)
+        assert (reward, term) == (2.0, False)
+
+        _, reward, term, _, info = wrapped.step(0)
+        assert (reward, term) == (1.0, True)
+        assert info["segment_step"] == 0
+        assert info["delay"] == 2
+
+    def test_truncated_episode_flushes_partial_window(self):
+        """A truncated step inside a window also emits the collected rewards."""
+
+        class TruncatingEnv(DummyEnv):
+            """DummyEnv that truncates instead of terminating."""
+
+            def step(self, action):
+                obs, reward, term, _, info = super().step(action)
+                return obs, reward, False, term, info
+
+        wrapped = rewdelay.DelayedRewardWrapper(
+            TruncatingEnv(term_steps=3), reward_delay=rewdelay.FixedDelay(2)
+        )
+        wrapped.reset()
+        wrapped.step(0)
+        wrapped.step(0)
+
+        _, reward, term, trunc, _ = wrapped.step(0)
+        assert (reward, term, trunc) == (1.0, False, True)
+
+    @pytest.mark.parametrize("term_steps,delay", [(4, 2), (5, 2), (7, 3), (1, 4)])
+    def test_emitted_rewards_sum_to_episode_return(self, term_steps, delay):
+        """Every per-step reward is emitted exactly once over the episode."""
+        env = DummyEnv(term_steps=term_steps)
+        wrapped = rewdelay.DelayedRewardWrapper(
+            env, reward_delay=rewdelay.FixedDelay(delay)
+        )
+        wrapped.reset()
+
+        emitted = []
+        for _ in range(term_steps):
+            _, reward, term, trunc, _ = wrapped.step(0)
+            if reward is not None:
+                emitted.append(reward)
+            if term or trunc:
+                break
+
+        assert sum(emitted) == pytest.approx(float(term_steps))
