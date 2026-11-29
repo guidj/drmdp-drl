@@ -23,7 +23,11 @@
           "reward_model_type": "diaster"
         },
         {
-          "reward_model_type": "rudder"
+          "reward_model_type": "rudder",
+          "reward_model_kwargs": {
+            "return_scale": 100.0,
+            "training_steps": 10
+          }
         }
       ]
     }

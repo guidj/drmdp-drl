@@ -129,6 +129,31 @@ class TestRUDDERRewardModelUpdate:
         assert model.is_fitted is True
         assert model.version == 1
 
+    def test_return_scale_keeps_credits_in_return_units(self):
+        """A scaled fit still returns credits that sum to the episode return."""
+        model = rudder.RUDDERRewardModel(
+            obs_dim=2,
+            action_dim=1,
+            hidden_dim=8,
+            learning_rate=1e-2,
+            training_steps=5,
+            return_scale=100.0,
+            seed=0,
+        )
+        episode = _make_episode(length=6, episode_return=-700.0)
+        for _ in range(10):
+            model.update([episode])
+
+        credits = model.episode_credits(
+            episode.observations, episode.actions, episode_return=-700.0
+        )
+
+        assert float(credits.sum()) == pytest.approx(-700.0, abs=1e-3)
+        predicted = float(
+            model._prefix_predictions(episode.observations, episode.actions)[-1]
+        )
+        assert abs(predicted + 700.0) < 600.0
+
     def test_empty_update_returns_zeros(self):
         """No trajectories produce a zero-filled metric mapping."""
         model = _make_model()

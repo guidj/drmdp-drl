@@ -92,6 +92,8 @@ class RUDDERRewardModel(base.RewardModel):
         aux_weight: Weight of the prefix loss applied to every earlier
             prediction of the same episode return.
         training_steps: Optimizer steps per ``update`` call.
+        return_scale: Divisor applied to $G$ before fitting. Predictions and
+            credits are multiplied back, so they stay in return units.
         version: Incremented by every ``update`` call, so prefix credits can
             be cached against the weights that produced them.
         is_fitted: False until the first ``update``; replay uses stored
@@ -110,6 +112,7 @@ class RUDDERRewardModel(base.RewardModel):
         aux_weight: float = 1.0,
         training_steps: int = 1,
         max_buffer_size: int = 200,
+        return_scale: float = 1.0,
         seed: Optional[int] = None,
     ) -> None:
         self._obs_dim = obs_dim
@@ -119,6 +122,7 @@ class RUDDERRewardModel(base.RewardModel):
         self._aux_weight = aux_weight
         self._training_steps = training_steps
         self._max_buffer_size = max_buffer_size
+        self._return_scale = return_scale
         self._rng = np.random.default_rng(seed)
         self._episodes: List[_Episode] = []
         self._version = 0
@@ -251,7 +255,9 @@ class RUDDERRewardModel(base.RewardModel):
             dtype=np.float32,
         )
         mask = np.zeros((len(episodes), max_length), dtype=np.float32)
-        returns = np.array([episode.episode_return for episode in episodes])
+        returns = np.array(
+            [episode.episode_return / self._return_scale for episode in episodes]
+        )
         for row, episode in enumerate(episodes):
             length = len(episode.observations)
             sequences[row, :length] = np.concatenate(
@@ -281,8 +287,9 @@ class RUDDERRewardModel(base.RewardModel):
             )
         if was_training:
             self._net.train()
-        return np.concatenate(
-            [[0.0], predictions.squeeze(0).numpy().astype(np.float64)]
+        return (
+            np.concatenate([[0.0], predictions.squeeze(0).numpy().astype(np.float64)])
+            * self._return_scale
         )
 
 
