@@ -469,7 +469,10 @@ class RUDDERReplayBuffer(buffers.ReplayBuffer):
                 f"no episode record for sampled episode {episode_id}; "
                 "the corpus is smaller than the replay buffer"
             )
-        if prefix_length > record.length:
+        # A closed episode is rebuilt once per weights version at full length:
+        # the LSTM is causal, so credits before the last step do not depend on
+        # how much of the episode the batch asked for.
+        if record is not self._current_record or prefix_length > record.length:
             prefix_length = record.length
         # The residual belongs to the episode's last step, so it applies only
         # when the rebuilt prefix reaches it.

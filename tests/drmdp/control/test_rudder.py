@@ -3,6 +3,7 @@ Tests for drmdp.control.rudder: RUDDERRewardModel, _ReturnLSTM,
 RUDDERReplayBuffer, _EpisodeRecord.
 """
 
+import unittest.mock
 from typing import Any, Dict, Optional
 
 import gymnasium as gym
@@ -221,6 +222,23 @@ class TestRUDDERReplayBuffer:
         second = buffer._credits_for(np.array([0, 1, 2, 3]))
 
         assert not np.allclose(first, second)
+
+    def test_closed_episode_is_rebuilt_once_per_weights_version(self):
+        """Batches that sample different offsets of a closed episode share one rebuild."""
+        model = _make_model()
+        buffer = _make_buffer(reward_model=model)
+        _fill_episode(buffer, length=3)
+        _add_step(buffer, reward=5.0, done=True)
+        _fill_episode(buffer, length=2)
+        model.update([_make_episode(length=4, episode_return=5.0)])
+        with unittest.mock.patch.object(
+            model, "episode_credits", wraps=model.episode_credits
+        ) as rebuild:
+            for offsets in ([0], [2], [1, 3], [3]):
+                buffer._credits_for(np.array(offsets))
+
+        assert rebuild.call_count == 1
+        assert len(rebuild.call_args.kwargs["observations"]) == 4
 
     def test_closed_episode_is_anchored_on_its_reward_sum(self):
         """The corpus stores G as the sum of the rewards the policy received."""
