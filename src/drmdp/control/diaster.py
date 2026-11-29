@@ -120,7 +120,8 @@ class _StepRewardNetwork(nn.Module):
     ) -> torch.Tensor:
         """Predict rewards for a batch of (state, action) pairs."""
         combined = torch.cat([observations, actions], dim=-1)
-        return self._final(self._layers(combined))
+        rewards: torch.Tensor = self._final(self._layers(combined))
+        return rewards
 
 
 @dataclasses.dataclass(frozen=True)
@@ -241,7 +242,8 @@ class DiasterRewardModel(base.RewardModel):
             ).squeeze(-1)
         if was_training:
             self._step_net.train()
-        return preds.cpu().numpy().astype(np.float32)
+        predictions: np.ndarray = preds.cpu().numpy().astype(np.float32)
+        return predictions
 
     def update(
         self,
@@ -386,7 +388,8 @@ class DiasterRewardModel(base.RewardModel):
             differences = scores - shifted
         if was_training:
             self._score_net.train()
-        return differences
+        ordered: torch.Tensor = differences
+        return ordered
 
     def _fit_step_rewards(self, batch: _Batch, differences: torch.Tensor) -> float:
         """One optimizer step regressing the MLP on detached differences."""

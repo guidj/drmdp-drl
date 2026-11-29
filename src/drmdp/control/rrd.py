@@ -78,7 +78,8 @@ class _RNetwork(nn.Module):
         combined = torch.cat(
             [observations, actions, observations - next_observations], dim=-1
         )
-        return self._final(self._layers(combined))
+        rewards: torch.Tensor = self._final(self._layers(combined))
+        return rewards
 
 
 @dataclasses.dataclass(frozen=True)
@@ -324,7 +325,8 @@ class RRDRewardModel(base.RewardModel):
             ).squeeze(-1)
         if was_training:
             self._net.train()
-        return preds
+        sampled: torch.Tensor = preds
+        return sampled
 
     def _evict(self) -> None:
         """Drop oldest episodes until the pool fits its transition budget."""

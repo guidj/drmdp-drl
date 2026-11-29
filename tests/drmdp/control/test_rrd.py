@@ -2,6 +2,8 @@
 Tests for drmdp.control.rrd: RRDRewardModel, _RNetwork, _Episode.
 """
 
+from typing import List, Sequence
+
 import numpy as np
 import pytest
 import torch
@@ -201,6 +203,59 @@ class TestRRDRewardModelUpdate:
         assert float(preds.mean()) == pytest.approx(2.0, abs=0.2)
 
 
+class TestRRDRewardModelPlantedReward:
+    def test_held_out_return_error_decreases(self):
+        """Fitting on episodes with a planted reward lowers error on unseen episodes."""
+        train = _planted_episodes(num_episodes=16, length=20, seed=0)
+        held_out = _planted_episodes(num_episodes=8, length=20, seed=1)
+        torch.manual_seed(0)
+        model = rrd.RRDRewardModel(
+            obs_dim=2,
+            action_dim=1,
+            hidden_dim=32,
+            learning_rate=1e-3,
+            subset_size=8,
+            episodes_per_step=8,
+            training_steps=50,
+            seed=0,
+        )
+        before = _squared_return_error(model, held_out)
+
+        for _ in range(10):
+            model.update(train)
+
+        assert _squared_return_error(model, held_out) < 0.25 * before
+
+    def test_same_seed_reproduces_predictions(self):
+        """Two models built and fitted under one seed predict identically."""
+        train = _planted_episodes(num_episodes=8, length=10, seed=0)
+        predictions = []
+        for _ in range(2):
+            torch.manual_seed(0)
+            model = rrd.RRDRewardModel(
+                obs_dim=2,
+                action_dim=1,
+                hidden_dim=32,
+                learning_rate=1e-3,
+                subset_size=8,
+                episodes_per_step=8,
+                training_steps=50,
+                seed=0,
+            )
+            model.update(train)
+            assert train[0].replay_actions is not None
+            predictions.append(
+                model.predict_transitions(
+                    train[0].observations,
+                    train[0].replay_actions,
+                    train[0].next_observations,
+                    train[0].terminals,
+                )
+            )
+
+        np.testing.assert_allclose(predictions[0], predictions[1], atol=1e-6)
+
+
 def _make_trajectory(
     length: int, episode_return: float, fill: float = 1.0
 ) -> base.Trajectory:
@@ -221,3 +276,48 @@ def _make_trajectory(
         next_observations=next_observations,
         replay_actions=np.zeros((length, 1), dtype=np.float32),
     )
+
+
+def _planted_episodes(
+    num_episodes: int, length: int, seed: int
+) -> List[base.Trajectory]:
+    """Episodes whose reward is 1 exactly when the first observation exceeds 0.5."""
+    rng = np.random.default_rng(seed)
+    episodes = []
+    for _ in range(num_episodes):
+        observations = rng.uniform(0, 1, (length, 2)).astype(np.float32)
+        next_observations = rng.uniform(0, 1, (length, 2)).astype(np.float32)
+        rewards = (observations[:, 0] > 0.5).astype(np.float32)
+        episodes.append(
+            base.Trajectory(
+                observations=observations,
+                actions=np.zeros((length, 1), dtype=np.float32),
+                env_rewards=rewards,
+                terminals=np.array([False] * (length - 1) + [True]),
+                infos=tuple(
+                    {"interval_end": step_idx == length - 1}
+                    for step_idx in range(length)
+                ),
+                episode_return=float(rewards.sum()),
+                next_observations=next_observations,
+                replay_actions=np.zeros((length, 1), dtype=np.float32),
+            )
+        )
+    return episodes
+
+
+def _squared_return_error(
+    model: base.RewardModel, episodes: Sequence[base.Trajectory]
+) -> float:
+    """Mean squared gap between each episode's predicted reward sum and its return."""
+    gaps = []
+    for episode in episodes:
+        assert episode.replay_actions is not None
+        predicted = model.predict_transitions(
+            episode.observations,
+            episode.replay_actions,
+            episode.next_observations,
+            episode.terminals,
+        )
+        gaps.append((float(predicted.sum()) - episode.episode_return) ** 2)
+    return float(np.mean(gaps))

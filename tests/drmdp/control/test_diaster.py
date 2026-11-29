@@ -3,6 +3,9 @@ Tests for drmdp.control.diaster: DiasterRewardModel, _SubTrajectoryScore,
 _StepRewardNetwork, _soft_clamp.
 """
 
+import typing
+from typing import List, Sequence
+
 import numpy as np
 import pytest
 import torch
@@ -237,6 +240,61 @@ class TestDiasterRewardModelUpdate:
         assert np.all(np.isfinite(preds))
 
 
+class TestDiasterRewardModelPlantedReward:
+    def test_held_out_return_error_decreases(self):
+        """Fitting on episodes with a planted reward lowers error on unseen episodes."""
+        train = _planted_episodes(num_episodes=16, length=20, seed=0)
+        held_out = _planted_episodes(num_episodes=8, length=20, seed=1)
+        torch.manual_seed(0)
+        model = diaster.DiasterRewardModel(
+            obs_dim=2,
+            action_dim=1,
+            hidden_dim=32,
+            step_hidden_dim=32,
+            learning_rate=1e-3,
+            score_steps=20,
+            step_updates=20,
+            episodes_per_batch=16,
+            seed=0,
+        )
+        before = _squared_return_error(model, held_out)
+
+        for _ in range(10):
+            model.update(train)
+
+        assert _squared_return_error(model, held_out) < 0.25 * before
+
+    def test_same_seed_reproduces_predictions(self):
+        """Two models built and fitted under one seed predict identically."""
+        train = _planted_episodes(num_episodes=8, length=10, seed=0)
+        predictions = []
+        for _ in range(2):
+            torch.manual_seed(0)
+            model = diaster.DiasterRewardModel(
+                obs_dim=2,
+                action_dim=1,
+                hidden_dim=32,
+                step_hidden_dim=32,
+                learning_rate=1e-3,
+                score_steps=20,
+                step_updates=20,
+                episodes_per_batch=16,
+                seed=0,
+            )
+            model.update(train)
+            assert train[0].replay_actions is not None
+            predictions.append(
+                model.predict_transitions(
+                    train[0].observations,
+                    train[0].replay_actions,
+                    train[0].next_observations,
+                    train[0].terminals,
+                )
+            )
+
+        np.testing.assert_allclose(predictions[0], predictions[1], atol=1e-6)
+
+
 class _FixedScoreNet(torch.nn.Module):
     """Returns prescribed scores for every batch row."""
 
@@ -283,7 +341,7 @@ class _RecordingStepNet(torch.nn.Module):
 def _model_with_scores(scores) -> diaster.DiasterRewardModel:
     """Build a model whose score network is replaced by fixed outputs."""
     model = diaster.DiasterRewardModel(obs_dim=2, action_dim=1, seed=0)
-    model._score_net = _FixedScoreNet(scores)
+    model._score_net = typing.cast(diaster._SubTrajectoryScore, _FixedScoreNet(scores))
     return model
 
 
@@ -337,3 +395,48 @@ def _make_trajectory(length: int, episode_return: float) -> base.Trajectory:
         next_observations=np.zeros((length, 2), dtype=np.float32),
         replay_actions=np.zeros((length, 1), dtype=np.float32),
     )
+
+
+def _planted_episodes(
+    num_episodes: int, length: int, seed: int
+) -> List[base.Trajectory]:
+    """Episodes whose reward is 1 exactly when the first observation exceeds 0.5."""
+    rng = np.random.default_rng(seed)
+    episodes = []
+    for _ in range(num_episodes):
+        observations = rng.uniform(0, 1, (length, 2)).astype(np.float32)
+        next_observations = rng.uniform(0, 1, (length, 2)).astype(np.float32)
+        rewards = (observations[:, 0] > 0.5).astype(np.float32)
+        episodes.append(
+            base.Trajectory(
+                observations=observations,
+                actions=np.zeros((length, 1), dtype=np.float32),
+                env_rewards=rewards,
+                terminals=np.array([False] * (length - 1) + [True]),
+                infos=tuple(
+                    {"interval_end": step_idx == length - 1}
+                    for step_idx in range(length)
+                ),
+                episode_return=float(rewards.sum()),
+                next_observations=next_observations,
+                replay_actions=np.zeros((length, 1), dtype=np.float32),
+            )
+        )
+    return episodes
+
+
+def _squared_return_error(
+    model: base.RewardModel, episodes: Sequence[base.Trajectory]
+) -> float:
+    """Mean squared gap between each episode's predicted reward sum and its return."""
+    gaps = []
+    for episode in episodes:
+        assert episode.replay_actions is not None
+        predicted = model.predict_transitions(
+            episode.observations,
+            episode.replay_actions,
+            episode.next_observations,
+            episode.terminals,
+        )
+        gaps.append((float(predicted.sum()) - episode.episode_return) ** 2)
+    return float(np.mean(gaps))

@@ -37,11 +37,21 @@ import logging
 import os
 import tempfile
 import time
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Type
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+)
 
 import numpy as np
 import ray
-from stable_baselines3.common import base_class, callbacks
+from stable_baselines3.common import base_class, buffers, callbacks
 from stable_baselines3.common import evaluation as sb3_evaluation
 
 from drmdp import core, envs, logger, ray_utils, rewdelay
@@ -172,7 +182,10 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
         # step, which resets on a terminal step with the next episode's first
         # state.
         buffer_action = self.locals.get("buffer_actions", self.locals["actions"])[0]
-        new_obs = self.locals.get("new_obs", self.model._last_obs)[0]
+        new_obs_batch = self.locals.get("new_obs")
+        if new_obs_batch is None:
+            new_obs_batch = self.model._last_obs
+        new_obs = np.asarray(new_obs_batch)[0]
         reward = float(self.locals["rewards"][0])
         done = bool(self.locals["dones"][0])
         info = dict(self.locals["infos"][0])
@@ -459,7 +472,7 @@ class StepEvalCallback(callbacks.BaseCallback):
 
 # The single list of reward model identifiers: a class here, plus "none",
 # is accepted on the CLI and in specs.
-_REWARD_MODEL_CLASSES: Mapping[str, Type[base.RewardModel]] = {
+_REWARD_MODEL_CLASSES: Mapping[str, Callable[..., base.RewardModel]] = {
     "ircr": ircr.IRCRRewardModel,
     "dgra": dgra.DGRARewardModel,
     "grd": grd.GRDRewardModel,
@@ -556,6 +569,7 @@ def _run_sac(
     import sbx
 
     reward_model = _make_reward_model(args, env)
+    replay_buffer_class: Type[buffers.ReplayBuffer]
     if isinstance(reward_model, ircr.IRCRRewardModel):
         replay_buffer_class = ircr.IRCRReplayBuffer
     elif isinstance(reward_model, rudder.RUDDERRewardModel):
