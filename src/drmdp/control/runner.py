@@ -121,6 +121,7 @@ class TrainingArgs:
     agent_kwargs: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     env_kwargs: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     non_stationary: bool = False
+    reward_model_device: str = "auto"
 
 
 class RewardModelUpdateCallback(callbacks.BaseCallback):
@@ -483,6 +484,12 @@ _REWARD_MODEL_CLASSES: Mapping[str, Callable[..., base.RewardModel]] = {
 
 REWARD_MODEL_TYPES: Tuple[str, ...] = (*_REWARD_MODEL_CLASSES, "none")
 
+# Models with PyTorch modules take a ``device``; IRCR is a buffer-level credit
+# assigner with no network, so it has nothing to place on a device.
+_DEVICE_AWARE_REWARD_MODEL_TYPES = frozenset(
+    {"dgra", "grd", "rrd", "diaster", "rudder"}
+)
+
 # _run_dsa builds a DGRARewardModel for every type other than "none", so a
 # type absent from this set would run as DGRA under a different label.
 _DSA_REWARD_MODEL_TYPES = frozenset({"none", "dgra"})
@@ -720,6 +727,7 @@ def _run_dsa(
         latent_dim=latent_dim,
         max_len=args.max_delay,
         predictor_hidden_dim=predictor_hidden_dim,
+        device=args.reward_model_device,
     )
 
     reward_model: Optional[base.RewardModel] = None
@@ -727,6 +735,7 @@ def _run_dsa(
         reward_model = dgra.DGRARewardModel(
             obs_dim=obs_dim_with_pos,
             action_dim=action_dim,
+            device=args.reward_model_device,
             **args.reward_model_kwargs,
         )
 
@@ -820,8 +829,16 @@ def _make_reward_model(args: TrainingArgs, env: Any) -> Optional[base.RewardMode
     return _REWARD_MODEL_CLASSES[args.reward_model_type](
         obs_dim=obs_dim,
         action_dim=action_dim,
+        **_device_kwarg(args.reward_model_type, args.reward_model_device),
         **args.reward_model_kwargs,
     )
+
+
+def _device_kwarg(reward_model_type: str, device: str) -> Mapping[str, str]:
+    """Keyword arguments placing the reward model's parameters on a device."""
+    if reward_model_type in _DEVICE_AWARE_REWARD_MODEL_TYPES:
+        return {"device": device}
+    return {}
 
 
 def run_batch(
@@ -1007,6 +1024,7 @@ def _default_training_args() -> Mapping[str, Any]:
         "agent_type": "sac",
         "agent_kwargs": {},
         "non_stationary": False,
+        "reward_model_device": "auto",
     }
 
 
@@ -1179,6 +1197,16 @@ def parse_single_cli() -> Mapping[str, Any]:
         help="Reward-model-specific keyword argument (repeatable). "
         "Values are parsed via ast.literal_eval; unrecognised literals "
         "are kept as strings. E.g. --reward-model-kwarg max_buffer_size=200",
+    )
+    parser.add_argument(
+        "--reward-model-device",
+        type=str,
+        default="auto",
+        choices=["auto", "cpu", "cuda"],
+        help="Device for the PyTorch reward model and the DSA history "
+        "encoder; 'auto' (the default) uses CUDA when available and the CPU "
+        "otherwise, while 'cpu' and 'cuda' pin one device ('cuda' fails "
+        "when CUDA is unavailable)",
     )
     parser.add_argument(
         "--seed",

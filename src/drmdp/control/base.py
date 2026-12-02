@@ -195,3 +195,26 @@ class RelabelingReplayBuffer(buffers.ReplayBuffer):
                 next_observations=batch.next_observations * mask_t,
             )
         return batch
+
+
+def resolve_device(name: str) -> torch.device:
+    """Resolve a device request against the hardware present when called.
+
+    Args:
+        name: ``"auto"``, ``"cpu"`` or ``"cuda"``.
+
+    Returns:
+        "auto" resolves to a CUDA device when torch reports one and to the
+        CPU otherwise; "cpu" and "cuda" resolve to the named device.
+
+    Raises:
+        RuntimeError: If ``name`` is "cuda" and CUDA is unavailable.
+    """
+    if name == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        return torch.device("cpu")
+    device = torch.device(name)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError(f"Device {name!r} was requested but CUDA is unavailable")
+    return device

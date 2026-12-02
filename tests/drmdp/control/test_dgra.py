@@ -552,6 +552,24 @@ class TestTrainEpochsDecay:
 # ---------------------------------------------------------------------------
 
 
+class TestDevicePlacement:
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
+    def test_cuda_predictions_match_cpu(self):
+        """Moving the model to CUDA leaves its predictions unchanged."""
+        cpu_model = dgra.DGRARewardModel(obs_dim=3, action_dim=2, device="cpu")
+        cuda_model = dgra.DGRARewardModel(obs_dim=3, action_dim=2, device="cuda")
+        cuda_model._net.load_state_dict(cpu_model._net.state_dict())
+        observations = np.random.default_rng(0).uniform(size=(5, 3)).astype(np.float32)
+        actions = np.random.default_rng(1).uniform(size=(5, 2)).astype(np.float32)
+        terminals = np.zeros(5, dtype=bool)
+
+        np.testing.assert_allclose(
+            cuda_model.predict(observations, actions, terminals),
+            cpu_model.predict(observations, actions, terminals),
+            atol=1e-5,
+        )
+
+
 def _make_trajectory(
     obs: np.ndarray,
     actions: np.ndarray,

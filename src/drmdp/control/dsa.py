@@ -222,8 +222,10 @@ class HistoryEncoder(nn.Module):
         latent_dim: int = 32,
         max_len: int = 10,
         predictor_hidden_dim: int = 256,
+        device: str = "auto",
     ) -> None:
         super().__init__()
+        self._device = base.resolve_device(device)
         self.encoder = _TransformerHistoryEncoder(
             sa_dim=sa_dim,
             d_model=d_model,
@@ -231,13 +233,13 @@ class HistoryEncoder(nn.Module):
             num_layers=num_encoder_layers,
             latent_dim=latent_dim,
             max_len=max_len,
-        )
+        ).to(self._device)
         self.predictor = _NextStatePredictor(
             latent_dim=latent_dim,
             obs_dim=obs_dim,
             action_dim=action_dim,
             hidden_dim=predictor_hidden_dim,
-        )
+        ).to(self._device)
 
     def encode(
         self,
@@ -251,11 +253,14 @@ class HistoryEncoder(nn.Module):
             padding_mask: (B, K) bool — True for padded positions.
 
         Returns:
-            z: (B, latent_dim), detached from computation graph.
+            z: (B, latent_dim), detached from computation graph, on the CPU.
         """
         self.encoder.eval()
         with torch.no_grad():
-            return self.encoder(history, padding_mask)
+            encoded = self.encoder(
+                history.to(self._device), padding_mask.to(self._device)
+            )
+        return encoded.cpu()
 
     def prediction_loss(
         self,
@@ -284,6 +289,12 @@ class HistoryEncoder(nn.Module):
         """
         self.encoder.train()
         self.predictor.train()
+        history = history.to(self._device)
+        obs = obs.to(self._device)
+        actions = actions.to(self._device)
+        next_obs = next_obs.to(self._device)
+        terminals = terminals.to(self._device)
+        padding_mask = padding_mask.to(self._device)
         z = self.encoder(history, padding_mask)
         predicted = self.predictor(z, obs, actions)
         non_terminal = (

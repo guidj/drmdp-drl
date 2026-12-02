@@ -192,15 +192,17 @@ class DiasterRewardModel(base.RewardModel):
         return_shift: float = 0.0,
         max_buffer_size: int = 500,
         seed: Optional[int] = None,
+        device: str = "auto",
     ) -> None:
         self._obs_dim = obs_dim
         self._action_dim = action_dim
+        self._device = base.resolve_device(device)
         self._score_net = _SubTrajectoryScore(
             obs_dim + action_dim, hidden_dim, num_layers
-        )
+        ).to(self._device)
         self._step_net = _StepRewardNetwork(
             obs_dim, action_dim, step_hidden_dim, step_hidden_layers
-        )
+        ).to(self._device)
         self._score_optimizer = torch.optim.Adam(
             self._score_net.parameters(), lr=learning_rate
         )
@@ -237,8 +239,12 @@ class DiasterRewardModel(base.RewardModel):
         self._step_net.eval()
         with torch.no_grad():
             preds = self._step_net(
-                torch.from_numpy(np.ascontiguousarray(observations, dtype=np.float32)),
-                torch.from_numpy(np.ascontiguousarray(actions, dtype=np.float32)),
+                torch.from_numpy(
+                    np.ascontiguousarray(observations, dtype=np.float32)
+                ).to(self._device),
+                torch.from_numpy(np.ascontiguousarray(actions, dtype=np.float32)).to(
+                    self._device
+                ),
             ).squeeze(-1)
         if was_training:
             self._step_net.train()
@@ -321,12 +327,12 @@ class DiasterRewardModel(base.RewardModel):
             returns[row] = episode.episode_return / self._return_scale
 
         return _Batch(
-            sequences=torch.from_numpy(sequences),
-            observations=torch.from_numpy(observations),
-            actions=torch.from_numpy(actions),
-            mask=torch.from_numpy(mask),
-            lengths=torch.from_numpy(lengths.astype(np.int64)),
-            returns=torch.from_numpy(returns + self._return_shift),
+            sequences=torch.from_numpy(sequences).to(self._device),
+            observations=torch.from_numpy(observations).to(self._device),
+            actions=torch.from_numpy(actions).to(self._device),
+            mask=torch.from_numpy(mask).to(self._device),
+            lengths=torch.from_numpy(lengths.astype(np.int64)).to(self._device),
+            returns=torch.from_numpy(returns + self._return_shift).to(self._device),
         )
 
     def _fit_scores(self, batch: _Batch) -> float:
@@ -338,7 +344,7 @@ class DiasterRewardModel(base.RewardModel):
         """
         max_length = batch.sequences.shape[1]
         cut = int(self._rng.integers(0, max_length))
-        rows = torch.arange(len(batch.lengths))
+        rows = torch.arange(len(batch.lengths), device=self._device)
         has_suffix = batch.lengths > cut + 1
 
         self._score_net.train()
@@ -380,10 +386,14 @@ class DiasterRewardModel(base.RewardModel):
         with torch.no_grad():
             scores, _ = self._score_net(batch.sequences)
             scores = scores * batch.mask
-            rows = torch.arange(len(batch.lengths))
+            rows = torch.arange(len(batch.lengths), device=self._device)
             scores[rows, batch.lengths - 1] = batch.returns
             shifted = torch.cat(
-                [torch.zeros(len(batch.lengths), 1), scores[:, :-1]], dim=1
+                [
+                    torch.zeros(len(batch.lengths), 1, device=self._device),
+                    scores[:, :-1],
+                ],
+                dim=1,
             )
             differences = scores - shifted
         if was_training:
@@ -403,7 +413,7 @@ class DiasterRewardModel(base.RewardModel):
             replace=False,
             p=probabilities,
         )
-        chosen_t = torch.from_numpy(np.asarray(chosen, dtype=np.int64))
+        chosen_t = torch.from_numpy(np.asarray(chosen, dtype=np.int64)).to(self._device)
 
         targets = differences.reshape(-1)[chosen_t]
         observations = batch.observations.reshape(-1, self._obs_dim)[chosen_t]

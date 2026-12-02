@@ -6,6 +6,8 @@ from typing import Mapping, Optional, Sequence
 
 import gymnasium as gym
 import numpy as np
+import pytest
+import torch
 
 from drmdp.control import base
 
@@ -345,3 +347,21 @@ class TestRelabelingReplayBufferMaskCache:
 
         assert tensor_a is not tensor_b
         np.testing.assert_array_equal(tensor_b.cpu().numpy(), mask_b)
+
+
+class TestResolveDevice:
+    def test_cpu_is_resolved(self):
+        """A CPU request resolves to a CPU device."""
+        assert base.resolve_device("cpu").type == "cpu"
+
+    def test_auto_resolves_to_the_available_device(self):
+        """An auto request follows the hardware instead of assuming a GPU."""
+        expected = "cuda" if torch.cuda.is_available() else "cpu"
+        assert base.resolve_device("auto").type == expected
+
+    def test_cuda_without_cuda_raises(self):
+        """A CUDA request fails loudly when CUDA is unavailable."""
+        if torch.cuda.is_available():
+            pytest.skip("CUDA is available")
+        with pytest.raises(RuntimeError, match="CUDA is unavailable"):
+            base.resolve_device("cuda")

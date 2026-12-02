@@ -78,9 +78,11 @@ class GRDRewardModel(base.RewardModel):
         sparsity_lam_offdiag: float = 1e-5,
         max_buffer_size: int = 300,
         max_trans_buffer_size: int = 1_000_000,
+        device: str = "auto",
     ) -> None:
         self._obs_dim = obs_dim
         self._action_dim = action_dim
+        self._device = base.resolve_device(device)
         self._train_epochs = train_epochs
         self._train_epochs_decay = train_epochs_decay
         self._update_idx = 0
@@ -92,13 +94,13 @@ class GRDRewardModel(base.RewardModel):
         self._max_buffer_size = max_buffer_size
         self._max_trans_buffer_size = max_trans_buffer_size
 
-        self._causal = _CausalStructure(obs_dim, action_dim)
+        self._causal = _CausalStructure(obs_dim, action_dim).to(self._device)
         self._reward_net = _RewardNetwork(
             obs_dim, action_dim, hidden_dim, num_hidden_layers
-        )
+        ).to(self._device)
         self._dyn_net = _DynamicsNetwork(
             obs_dim, action_dim, hidden_dim, num_hidden_layers
-        )
+        ).to(self._device)
 
         self._optimizer = torch.optim.Adam(
             list(self._causal.parameters())
@@ -151,10 +153,14 @@ class GRDRewardModel(base.RewardModel):
                 self._cached_mask_ar = mask_ar
             assert self._cached_mask_sr is not None
             assert self._cached_mask_ar is not None
-            obs_t = torch.as_tensor(observations, dtype=torch.float32)
-            act_t = torch.as_tensor(actions, dtype=torch.float32)
+            obs_t = torch.as_tensor(
+                observations, dtype=torch.float32, device=self._device
+            )
+            act_t = torch.as_tensor(actions, dtype=torch.float32, device=self._device)
             term_t = torch.as_tensor(
-                terminals[:, np.newaxis].astype(np.float32), dtype=torch.float32
+                terminals[:, np.newaxis].astype(np.float32),
+                dtype=torch.float32,
+                device=self._device,
             )
             masked_obs = obs_t * self._cached_mask_sr.unsqueeze(0)
             masked_act = act_t * self._cached_mask_ar.unsqueeze(0)
@@ -244,7 +250,9 @@ class GRDRewardModel(base.RewardModel):
                 batch_traj_indices = traj_indices[
                     batch_start : batch_start + self._batch_size
                 ]
-                idx_t = torch.as_tensor(batch_traj_indices, dtype=torch.long)
+                idx_t = torch.as_tensor(
+                    batch_traj_indices, dtype=torch.long, device=self._device
+                )
 
                 # --- reward loss (L_rew), batched over trajectories ---
                 obs_b = self._stacked_obs.index_select(0, idx_t)
@@ -274,13 +282,19 @@ class GRDRewardModel(base.RewardModel):
                 )
 
                 obs_batch = torch.as_tensor(
-                    self._trans_obs[trans_indices], dtype=torch.float32
+                    self._trans_obs[trans_indices],
+                    dtype=torch.float32,
+                    device=self._device,
                 )
                 act_batch = torch.as_tensor(
-                    self._trans_act[trans_indices], dtype=torch.float32
+                    self._trans_act[trans_indices],
+                    dtype=torch.float32,
+                    device=self._device,
                 )
                 next_obs_batch = torch.as_tensor(
-                    self._trans_next[trans_indices], dtype=torch.float32
+                    self._trans_next[trans_indices],
+                    dtype=torch.float32,
+                    device=self._device,
                 )
                 dyn_loss = self._dyn_net.nll(
                     obs_batch, act_batch, next_obs_batch, mask_ss, mask_as
@@ -346,11 +360,11 @@ class GRDRewardModel(base.RewardModel):
             mask[idx, :length, 0] = 1.0
             returns[idx] = trajectory.episode_return
 
-        self._stacked_obs = torch.from_numpy(obs)
-        self._stacked_acts = torch.from_numpy(acts)
-        self._stacked_terms = torch.from_numpy(terms)
-        self._stacked_mask = torch.from_numpy(mask)
-        self._stacked_returns = torch.from_numpy(returns)
+        self._stacked_obs = torch.from_numpy(obs).to(self._device)
+        self._stacked_acts = torch.from_numpy(acts).to(self._device)
+        self._stacked_terms = torch.from_numpy(terms).to(self._device)
+        self._stacked_mask = torch.from_numpy(mask).to(self._device)
+        self._stacked_returns = torch.from_numpy(returns).to(self._device)
         self._stacked_dirty = False
 
     @property

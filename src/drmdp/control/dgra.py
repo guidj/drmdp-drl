@@ -130,10 +130,14 @@ class DGRARewardModel(base.RewardModel):
         batch_size: int = 64,
         regu_lam: float = 1.0,
         max_buffer_size: int = 500,
+        device: str = "auto",
     ) -> None:
         self._obs_dim = obs_dim
         self._action_dim = action_dim
-        self._net = _RNetwork(obs_dim, action_dim, hidden_dim, num_hidden_layers)
+        self._device = base.resolve_device(device)
+        self._net = _RNetwork(obs_dim, action_dim, hidden_dim, num_hidden_layers).to(
+            self._device
+        )
         self._optimizer = torch.optim.Adam(self._net.parameters(), lr=learning_rate)
         self._train_epochs = train_epochs
         self._train_epochs_decay = train_epochs_decay
@@ -177,10 +181,14 @@ class DGRARewardModel(base.RewardModel):
         if self._net.training:
             self._net.eval()
         with torch.no_grad():
-            obs_t = torch.as_tensor(observations, dtype=torch.float32)
-            act_t = torch.as_tensor(actions, dtype=torch.float32)
+            obs_t = torch.as_tensor(
+                observations, dtype=torch.float32, device=self._device
+            )
+            act_t = torch.as_tensor(actions, dtype=torch.float32, device=self._device)
             term_t = torch.as_tensor(
-                terminals[:, np.newaxis].astype(np.float32), dtype=torch.float32
+                terminals[:, np.newaxis].astype(np.float32),
+                dtype=torch.float32,
+                device=self._device,
             )
             preds = self._net(obs_t, act_t, term_t)
         numpy_preds: np.ndarray = preds.squeeze(-1).cpu().numpy()
@@ -247,7 +255,9 @@ class DGRARewardModel(base.RewardModel):
 
             for batch_start in range(0, len(self._buffer), self._batch_size):
                 batch_indices = indices[batch_start : batch_start + self._batch_size]
-                idx_t = torch.as_tensor(batch_indices, dtype=torch.long)
+                idx_t = torch.as_tensor(
+                    batch_indices, dtype=torch.long, device=self._device
+                )
 
                 obs_b = self._stacked_obs.index_select(0, idx_t)
                 act_b = self._stacked_acts.index_select(0, idx_t)
@@ -326,13 +336,13 @@ class DGRARewardModel(base.RewardModel):
             start[idx] = window.start_return
             end[idx] = window.end_return
 
-        self._stacked_obs = torch.from_numpy(obs)
-        self._stacked_acts = torch.from_numpy(acts)
-        self._stacked_terms = torch.from_numpy(terms)
-        self._stacked_mask = torch.from_numpy(mask)
-        self._stacked_agg = torch.from_numpy(agg)
-        self._stacked_start = torch.from_numpy(start)
-        self._stacked_end = torch.from_numpy(end)
+        self._stacked_obs = torch.from_numpy(obs).to(self._device)
+        self._stacked_acts = torch.from_numpy(acts).to(self._device)
+        self._stacked_terms = torch.from_numpy(terms).to(self._device)
+        self._stacked_mask = torch.from_numpy(mask).to(self._device)
+        self._stacked_agg = torch.from_numpy(agg).to(self._device)
+        self._stacked_start = torch.from_numpy(start).to(self._device)
+        self._stacked_end = torch.from_numpy(end).to(self._device)
         self._stacked_dirty = False
 
 

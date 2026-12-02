@@ -114,10 +114,14 @@ class RUDDERRewardModel(base.RewardModel):
         max_buffer_size: int = 200,
         return_scale: float = 1.0,
         seed: Optional[int] = None,
+        device: str = "auto",
     ) -> None:
         self._obs_dim = obs_dim
         self._action_dim = action_dim
-        self._net = _ReturnLSTM(obs_dim + action_dim, hidden_dim, num_layers)
+        self._device = base.resolve_device(device)
+        self._net = _ReturnLSTM(obs_dim + action_dim, hidden_dim, num_layers).to(
+            self._device
+        )
         self._optimizer = torch.optim.Adam(self._net.parameters(), lr=learning_rate)
         self._aux_weight = aux_weight
         self._training_steps = training_steps
@@ -223,7 +227,7 @@ class RUDDERRewardModel(base.RewardModel):
             sequences, mask, returns = self._sample_batch()
             predictions, _ = self._net(sequences)
             lengths = mask.sum(dim=1).long()
-            rows = torch.arange(len(lengths))
+            rows = torch.arange(len(lengths), device=self._device)
             terminal = predictions[rows, lengths - 1]
             return_loss_t = F.mse_loss(terminal, returns)
             squared = (predictions - returns.unsqueeze(1)) ** 2 * mask
@@ -265,9 +269,9 @@ class RUDDERRewardModel(base.RewardModel):
             )
             mask[row, :length] = 1.0
         return (
-            torch.from_numpy(sequences),
-            torch.from_numpy(mask),
-            torch.from_numpy(returns.astype(np.float32)),
+            torch.from_numpy(sequences).to(self._device),
+            torch.from_numpy(mask).to(self._device),
+            torch.from_numpy(returns.astype(np.float32)).to(self._device),
         )
 
     def _prefix_predictions(
@@ -281,14 +285,16 @@ class RUDDERRewardModel(base.RewardModel):
         self._net.eval()
         with torch.no_grad():
             predictions, _ = self._net(
-                torch.from_numpy(
-                    np.ascontiguousarray(sequences, dtype=np.float32)
-                ).unsqueeze(0)
+                torch.from_numpy(np.ascontiguousarray(sequences, dtype=np.float32))
+                .unsqueeze(0)
+                .to(self._device)
             )
         if was_training:
             self._net.train()
         scaled: np.ndarray = (
-            np.concatenate([[0.0], predictions.squeeze(0).numpy().astype(np.float64)])
+            np.concatenate(
+                [[0.0], predictions.squeeze(0).cpu().numpy().astype(np.float64)]
+            )
             * self._return_scale
         )
         return scaled

@@ -128,10 +128,14 @@ class RRDRewardModel(base.RewardModel):
         training_steps: int = 1,
         max_pool_steps: int = 1_000_000,
         seed: Optional[int] = None,
+        device: str = "auto",
     ) -> None:
         self._obs_dim = obs_dim
         self._action_dim = action_dim
-        self._net = _RNetwork(obs_dim, action_dim, hidden_dim, num_hidden_layers)
+        self._device = base.resolve_device(device)
+        self._net = _RNetwork(obs_dim, action_dim, hidden_dim, num_hidden_layers).to(
+            self._device
+        )
         self._optimizer = torch.optim.Adam(self._net.parameters(), lr=learning_rate)
         self._subset_size = subset_size
         self._episodes_per_step = episodes_per_step
@@ -196,7 +200,8 @@ class RRDRewardModel(base.RewardModel):
                 "successor observations are required"
             )
         preds = self._score(observations, actions, next_observations)
-        return preds.cpu().numpy().astype(np.float32)
+        scored: np.ndarray = preds.cpu().numpy().astype(np.float32)
+        return scored
 
     def update(
         self,
@@ -291,10 +296,10 @@ class RRDRewardModel(base.RewardModel):
             targets[row] = episode.episode_return / len(episode.observations)
 
         return (
-            torch.from_numpy(observations),
-            torch.from_numpy(actions),
-            torch.from_numpy(next_observations),
-            torch.from_numpy(targets),
+            torch.from_numpy(observations).to(self._device),
+            torch.from_numpy(actions).to(self._device),
+            torch.from_numpy(next_observations).to(self._device),
+            torch.from_numpy(targets).to(self._device),
         )
 
     def _sample_indices(self, episode_length: int) -> np.ndarray:
@@ -317,11 +322,15 @@ class RRDRewardModel(base.RewardModel):
         self._net.eval()
         with torch.no_grad():
             preds = self._net(
-                torch.from_numpy(np.ascontiguousarray(observations, dtype=np.float32)),
-                torch.from_numpy(np.ascontiguousarray(actions, dtype=np.float32)),
+                torch.from_numpy(
+                    np.ascontiguousarray(observations, dtype=np.float32)
+                ).to(self._device),
+                torch.from_numpy(np.ascontiguousarray(actions, dtype=np.float32)).to(
+                    self._device
+                ),
                 torch.from_numpy(
                     np.ascontiguousarray(next_observations, dtype=np.float32)
-                ),
+                ).to(self._device),
             ).squeeze(-1)
         if was_training:
             self._net.train()
