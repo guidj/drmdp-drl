@@ -2,6 +2,7 @@
 Tests for drmdp.control.dsa: HistoryEncoder, DSAReplayBuffer, wrappers, callback.
 """
 
+import types
 from typing import Any, Optional
 
 import gymnasium as gym
@@ -314,6 +315,15 @@ class TestDSAEvalWrapper:
             history_mode="per_interval",
         )
 
+    def test_history_records_buffer_space_actions(self):
+        """Pendulum's bound is 2: env action 2.0 enters history as 1.0, as in replay."""
+        env = self._make_eval_env(latent_dim=4, max_delay=5)
+        env.reset(seed=0)
+
+        env.step(np.array([2.0], dtype=np.float32))
+
+        assert env._recent_sa[-1][-1] == pytest.approx(1.0)
+
     def test_reset_returns_correct_dim(self):
         env = self._make_eval_env(latent_dim=4)
         obs, _ = env.reset()
@@ -536,6 +546,27 @@ class TestDSAReplayBuffer:
 
 
 class TestDSACallback:
+    def test_records_replay_actions_separately_for_each_episode(self):
+        callback = dsa.DSACallback(
+            history_encoder=dsa.HistoryEncoder(sa_dim=3, obs_dim=2, action_dim=1),
+            reward_model=None,
+            max_delay=3,
+            raw_obs_dim=2,
+        )
+        callback.model = types.SimpleNamespace(_last_obs=np.zeros((1, 2)))
+        for env_action, replay_action in [(2.0, 1.0), (-1.0, -0.5)]:
+            callback.locals = {
+                "actions": np.array([[env_action]]),
+                "buffer_actions": np.array([[replay_action]]),
+                "rewards": [1.0],
+                "dones": [True],
+                "infos": [{"interval_end": True, "TimeLimit.truncated": True}],
+            }
+            callback._on_step()
+            trajectory = callback._pending_trajectories[-1]
+            np.testing.assert_array_equal(trajectory.actions, [[env_action]])
+            np.testing.assert_array_equal(trajectory.replay_actions, [[replay_action]])
+
     def test_encoder_loss_decreases(self):
         """Training encoder on repeated data should decrease loss."""
         torch.manual_seed(42)

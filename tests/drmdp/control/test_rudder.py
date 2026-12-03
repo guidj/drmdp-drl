@@ -18,10 +18,22 @@ class TestReturnLSTM:
     def test_predicts_from_every_prefix(self):
         """The head emits one return prediction per prefix."""
         net = rudder._ReturnLSTM(input_dim=3, hidden_dim=4)
-        predictions, state = net(torch.zeros(2, 5, 3))
+        predictions, cell = net(torch.zeros(2, 5, 3))
 
         assert predictions.shape == (2, 5)
-        assert len(state) == 2
+        assert cell.shape == (2, 4)
+
+    def test_cell_integrates_without_forgetting(self):
+        """With no forget gate, continuing from a cell equals one longer pass."""
+        torch.manual_seed(0)
+        net = rudder._ReturnLSTM(input_dim=3, hidden_dim=4)
+        inputs = torch.randn(1, 6, 3)
+
+        full, _ = net(inputs)
+        _, cell = net(inputs[:, :2])
+        continued, _ = net(inputs[:, 2:], cell)
+
+        torch.testing.assert_close(continued, full[:, 2:])
 
 
 class TestEpisodeCredits:
@@ -89,8 +101,8 @@ class TestEpisodeCredits:
     def test_history_changes_credit_at_the_same_state_action(self):
         """Two episodes ending in one (state, action) get different credits."""
         model = _make_model()
-        final_obs = np.zeros((1, 2), dtype=np.float32)
-        final_action = np.zeros((1, 1), dtype=np.float32)
+        final_obs = np.full((1, 2), 0.5, dtype=np.float32)
+        final_action = np.full((1, 1), 0.5, dtype=np.float32)
         long_history = np.ones((5, 2), dtype=np.float32)
         short_history = np.ones((2, 2), dtype=np.float32)
 

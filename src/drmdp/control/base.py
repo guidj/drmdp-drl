@@ -45,6 +45,19 @@ class Trajectory:
     next_observations: Optional[np.ndarray] = None
     replay_actions: Optional[np.ndarray] = None
 
+    @property
+    def fitting_actions(self) -> np.ndarray:
+        """Replay actions when recorded, otherwise the environment actions."""
+        return self.actions if self.replay_actions is None else self.replay_actions
+
+    @property
+    def replay_terminals(self) -> np.ndarray:
+        """Terminal inputs for replay predictions; time limits still end the episode."""
+        terminals = np.asarray(self.terminals, dtype=bool).copy()
+        if self.infos and self.infos[-1].get("TimeLimit.truncated", False):
+            terminals[-1] = False
+        return terminals
+
 
 class RewardModel(ABC):
     """Abstract base class for reward estimation/redistribution models.

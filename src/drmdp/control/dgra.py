@@ -89,7 +89,7 @@ class _Window:
     Attributes:
         observations: Shape (W, obs_dim).
         actions: Shape (W, action_dim).
-        terminals: Shape (W,), episode-end flags.
+        terminals: Shape (W,), true for termination and false for timeouts.
         aggregate_reward: Sum of per-step rewards over the interval.
         start_return: Cumulative episode return before this window.
         end_return: Cumulative episode return after this window
@@ -117,6 +117,8 @@ class DGRARewardModel(base.RewardModel):
         batch_size: Mini-batch size (in windows) for each training step.
         regu_lam: Weight of the return-consistency regularisation term.
     """
+
+    uses_replay_actions = True
 
     def __init__(
         self,
@@ -363,6 +365,8 @@ def _extract_windows(trajectory: base.Trajectory) -> List[_Window]:
         intervals exist in the trajectory.
     """
     windows: List[_Window] = []
+    actions = trajectory.fitting_actions
+    terminals = trajectory.replay_terminals
     window_start = 0
     cumulative_return = 0.0
 
@@ -375,8 +379,8 @@ def _extract_windows(trajectory: base.Trajectory) -> List[_Window]:
         windows.append(
             _Window(
                 observations=trajectory.observations[window_start : step_idx + 1],
-                actions=trajectory.actions[window_start : step_idx + 1],
-                terminals=trajectory.terminals[window_start : step_idx + 1],
+                actions=actions[window_start : step_idx + 1],
+                terminals=terminals[window_start : step_idx + 1],
                 aggregate_reward=aggregate_reward,
                 start_return=start_return,
                 end_return=end_return,

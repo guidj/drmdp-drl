@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 import gymnasium as gym
 import numpy as np
 import pytest
+from stable_baselines3.common import buffers
 
 from drmdp.control import base, dgra, diaster, ircr, rrd, rudder, runner
 
@@ -1983,3 +1984,129 @@ def _make_single_env_config(
         exp_entry.update(extra_exp_fields)
     env_entry["experiments"] = [exp_entry]
     return {**top, "environments": [env_entry]}
+
+
+class TestWithMaskedActorObs:
+    def test_predict_applies_obs_mask(self):
+        """Acting and evaluation see the same masked inputs as training batches."""
+
+        class _RecordingSAC:
+            def predict(
+                self, observation, state=None, episode_start=None, deterministic=False
+            ):
+                return observation, state
+
+        reward_model = unittest.mock.MagicMock()
+        reward_model.obs_mask = np.array([1.0, 0.0, 1.0], dtype=np.float32)
+        masked_class = runner._with_masked_actor_obs(_RecordingSAC, reward_model)
+
+        seen, _ = masked_class().predict(np.array([[3.0, 4.0, 5.0]]))
+
+        np.testing.assert_array_equal(seen, [[3.0, 0.0, 5.0]])
+
+
+class _RecordingRewardModel(base.RewardModel):
+    """Keeps every trajectory the callback delivers; predicts zeros."""
+
+    uses_replay_actions = True
+
+    def __init__(self) -> None:
+        self.trajectories: List[base.Trajectory] = []
+
+    def predict(self, observations, actions, terminals):
+        del actions, terminals
+        return np.zeros(len(observations), dtype=np.float32)
+
+    def update(self, trajectories):
+        self.trajectories.extend(trajectories)
+        return {}
+
+
+class TestFitPredictInputConsistency:
+    def test_fitting_inputs_match_replay_inputs(self):
+        """What a model fits on equals what replay passes to predict, per step.
+
+        Pendulum has action bound 2 and ends only by time limit, so this fails
+        if fitting reads env-space actions or truncation-inclusive terminals.
+        """
+        import sbx
+
+        env = gym.make("Pendulum-v1", max_episode_steps=50)
+        reward_model = _RecordingRewardModel()
+        sac = sbx.SAC(
+            "MlpPolicy",
+            env,
+            replay_buffer_class=base.RelabelingReplayBuffer,
+            replay_buffer_kwargs={"reward_model": reward_model},
+            buffer_size=1_000,
+            learning_starts=10_000,
+            seed=0,
+        )
+        callback = runner.RewardModelUpdateCallback(
+            reward_model=reward_model,
+            update_every_n_steps=1,
+            clear_buffer_on_update=False,
+            log_episode_frequency=1_000,
+            train_logger=unittest.mock.MagicMock(),
+        )
+        sac.learn(total_timesteps=150, callback=callback)
+
+        trajectories = reward_model.trajectories
+        assert len(trajectories) == 3
+        num_steps = sum(len(traj.observations) for traj in trajectories)
+        replay = buffers.ReplayBuffer._get_samples(
+            sac.replay_buffer, np.arange(num_steps)
+        )
+
+        fitted_obs = np.concatenate([traj.observations for traj in trajectories])
+        fitted_actions = np.concatenate([traj.fitting_actions for traj in trajectories])
+        fitted_terminals = np.concatenate(
+            [traj.replay_terminals for traj in trajectories]
+        )
+        np.testing.assert_allclose(fitted_obs, np.asarray(replay.observations))
+        np.testing.assert_allclose(fitted_actions, np.asarray(replay.actions))
+        np.testing.assert_array_equal(
+            fitted_terminals.astype(np.float32),
+            np.asarray(replay.dones).squeeze(-1),
+        )
+        # Guard the premise: env-space actions and raw terminals do differ here.
+        raw_actions = np.concatenate([traj.actions for traj in trajectories])
+        assert not np.allclose(raw_actions, fitted_actions)
+        assert all(traj.terminals[-1] for traj in trajectories)
+
+    @pytest.mark.parametrize("model_type", ["dgra", "grd", "rrd", "diaster", "rudder"])
+    def test_action_regressing_models_use_replay_actions(self, model_type):
+        """Models that fit rewards on actions must be queried in buffer space."""
+        assert runner._REWARD_MODEL_CLASSES[model_type].uses_replay_actions
+
+    @pytest.mark.parametrize(
+        "model_type,fitted_actions",
+        [
+            ("dgra", lambda model: np.concatenate([w.actions for w in model._buffer])),
+            ("grd", lambda model: model._stacked_acts[0].cpu().numpy()),
+            ("rrd", lambda model: model._pool[0].actions),
+            ("diaster", lambda model: model._buffer[0].actions),
+            ("rudder", lambda model: model._episodes[0].actions),
+        ],
+    )
+    def test_models_fit_on_replay_actions(self, model_type, fitted_actions):
+        """Each model stores the buffer-space actions it will be queried with."""
+        num_steps = 4
+        actions = np.full((num_steps, 1), 2.0, dtype=np.float32)
+        trajectory = base.Trajectory(
+            observations=np.zeros((num_steps, 2), dtype=np.float32),
+            actions=actions,
+            env_rewards=np.ones(num_steps, dtype=np.float32),
+            terminals=np.array([False] * (num_steps - 1) + [True]),
+            infos=tuple({"interval_end": True} for _ in range(num_steps)),
+            episode_return=float(num_steps),
+            next_observations=np.zeros((num_steps, 2), dtype=np.float32),
+            replay_actions=actions / 2.0,
+        )
+        model = runner._REWARD_MODEL_CLASSES[model_type](
+            obs_dim=2, action_dim=1, device="cpu"
+        )
+
+        model.update([trajectory])
+
+        np.testing.assert_allclose(fitted_actions(model), trajectory.replay_actions)

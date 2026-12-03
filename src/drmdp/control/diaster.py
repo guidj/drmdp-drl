@@ -167,8 +167,10 @@ class DiasterRewardModel(base.RewardModel):
         uses_replay_actions: True. Predictions are queried from SAC's replay
             batch, so fitting reads the same action values the batch carries.
         score_steps: Optimizer steps on the score network per ``update`` call,
-            each drawing a fresh cut.
-        step_updates: Optimizer steps on the step-reward MLP per call.
+            each drawing a fresh cut. None (the default) runs one per padded
+            time step of the batch, as the reference does.
+        step_updates: Optimizer steps on the step-reward MLP per call; None
+            runs one per padded time step, as the reference does.
         episodes_per_batch: Episodes per score or MLP step.
         return_scale: Divisor applied to $G$ before fitting.
         return_shift: Offset added to $G$ after scaling.
@@ -185,8 +187,8 @@ class DiasterRewardModel(base.RewardModel):
         step_hidden_dim: int = 256,
         step_hidden_layers: int = 2,
         learning_rate: float = 3e-4,
-        score_steps: int = 4,
-        step_updates: int = 4,
+        score_steps: Optional[int] = None,
+        step_updates: Optional[int] = None,
         episodes_per_batch: int = 64,
         return_scale: float = 1.0,
         return_shift: float = 0.0,
@@ -267,7 +269,7 @@ class DiasterRewardModel(base.RewardModel):
         self._buffer.extend(
             _Episode(
                 observations=trajectory.observations,
-                actions=trajectory.actions,
+                actions=trajectory.fitting_actions,
                 episode_return=trajectory.episode_return,
             )
             for trajectory in trajectories
@@ -283,19 +285,23 @@ class DiasterRewardModel(base.RewardModel):
                 "step_loss": 0.0,
             }
 
-        score_losses: List[float] = []
-        for _ in range(self._score_steps):
-            score_losses.append(self._fit_scores(self._sample_batch()))
-
+        # One episode batch feeds both stages, as in the reference.
         batch = self._sample_batch()
+        padded_length = int(batch.sequences.shape[1])
+        score_steps = padded_length if self._score_steps is None else self._score_steps
+        step_updates = (
+            padded_length if self._step_updates is None else self._step_updates
+        )
+        score_losses = [self._fit_scores(batch) for _ in range(score_steps)]
+
         differences = self._ordered_differences(batch)
-        step_losses: List[float] = []
-        for _ in range(self._step_updates):
-            step_losses.append(self._fit_step_rewards(batch, differences))
+        step_losses = [
+            self._fit_step_rewards(batch, differences) for _ in range(step_updates)
+        ]
 
         return {
             "buffer_size": float(len(self._buffer)),
-            "training_steps": float(self._score_steps + self._step_updates),
+            "training_steps": float(score_steps + step_updates),
             "score_loss": float(np.mean(score_losses)),
             "step_loss": float(np.mean(step_losses)),
         }
@@ -403,12 +409,12 @@ class DiasterRewardModel(base.RewardModel):
 
     def _fit_step_rewards(self, batch: _Batch, differences: torch.Tensor) -> float:
         """One optimizer step regressing the MLP on detached differences."""
-        flat_mask = batch.mask.reshape(-1)
-        valid_indices = torch.nonzero(flat_mask > 0).squeeze(-1)
+        flat_mask = batch.mask.reshape(-1).cpu().numpy()
+        valid_indices = np.flatnonzero(flat_mask > 0)
         sample_size = min(len(batch.lengths), len(valid_indices))
-        probabilities = (flat_mask[valid_indices] / flat_mask.sum()).numpy()
+        probabilities = flat_mask[valid_indices] / flat_mask.sum()
         chosen = self._rng.choice(
-            valid_indices.numpy(),
+            valid_indices,
             size=sample_size,
             replace=False,
             p=probabilities,

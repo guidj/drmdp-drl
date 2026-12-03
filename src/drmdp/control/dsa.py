@@ -349,8 +349,9 @@ def _extract_history_windows(
         List of history windows.
     """
     windows: List[_HistoryWindow] = []
+    actions = trajectory.fitting_actions
     obs_dim = trajectory.observations.shape[1]
-    action_dim = trajectory.actions.shape[1]
+    action_dim = actions.shape[1]
     sa_dim = obs_dim + action_dim
 
     recent: List[np.ndarray] = []
@@ -371,7 +372,7 @@ def _extract_history_windows(
             _HistoryWindow(
                 history=history_window,
                 obs=trajectory.observations[step_idx],
-                action=trajectory.actions[step_idx],
+                action=actions[step_idx],
                 next_obs=next_obs_val,
                 terminal=bool(trajectory.terminals[step_idx]),
             )
@@ -388,7 +389,7 @@ def _extract_history_windows(
             sa_pair = np.concatenate(
                 [
                     trajectory.observations[step_idx],
-                    trajectory.actions[step_idx],
+                    actions[step_idx],
                 ]
             )
             recent.append(sa_pair)
@@ -491,6 +492,24 @@ class DSAEvalWrapper(gym.Wrapper):
         z = self._history_encoder.encode(history_t, padding_mask)
         return z.squeeze(0).cpu().numpy()  # type: ignore[no-any-return]
 
+    def _buffer_action(self, action: Any) -> np.ndarray:
+        """Map an env action to the [-1, 1] coordinates the replay histories use.
+
+        ``DSAReplayBuffer`` builds training histories from the actions SAC's
+        buffer stores, the inverse of SB3's ``unscale_action``; the encoder
+        must see the same coordinates here.
+        """
+        flat = np.asarray(action, dtype=np.float32).flatten()
+        space = self.action_space
+        if not isinstance(space, gym.spaces.Box):
+            return flat
+        low = space.low.flatten()
+        high = space.high.flatten()
+        scaled: np.ndarray = (2.0 * (flat - low) / (high - low) - 1.0).astype(
+            np.float32
+        )
+        return scaled
+
     def _augment(self, obs: np.ndarray) -> np.ndarray:
         z = self._encode_history()
         raw_obs = obs[: self._obs_dim]
@@ -508,7 +527,7 @@ class DSAEvalWrapper(gym.Wrapper):
 
         if self._prev_obs is not None:
             sa_pair = np.concatenate(
-                [self._prev_obs[: self._obs_dim], np.asarray(action).flatten()]
+                [self._prev_obs[: self._obs_dim], self._buffer_action(action)]
             )
             self._recent_sa.append(sa_pair)
 
@@ -779,6 +798,7 @@ class DSACallback(callbacks.BaseCallback):
 
         self._episode_obs: List[np.ndarray] = []
         self._episode_actions: List[np.ndarray] = []
+        self._episode_replay_actions: List[np.ndarray] = []
         self._episode_rewards: List[float] = []
         self._episode_terminals: List[bool] = []
         self._episode_infos: List[Dict[str, Any]] = []
@@ -803,6 +823,7 @@ class DSACallback(callbacks.BaseCallback):
 
         self._episode_obs.append(obs)
         self._episode_actions.append(action)
+        self._episode_replay_actions.append(self.locals["buffer_actions"][0].copy())
         self._episode_rewards.append(reward)
         self._episode_terminals.append(done)
         self._episode_infos.append(dict(info))
@@ -841,6 +862,7 @@ class DSACallback(callbacks.BaseCallback):
         trajectory = base.Trajectory(
             observations=np.array(self._episode_obs),
             actions=np.array(self._episode_actions),
+            replay_actions=np.array(self._episode_replay_actions),
             env_rewards=np.array(self._episode_rewards),
             terminals=np.array(self._episode_terminals, dtype=np.float32),
             infos=tuple(self._episode_infos),
@@ -881,6 +903,7 @@ class DSACallback(callbacks.BaseCallback):
 
         self._episode_obs = []
         self._episode_actions = []
+        self._episode_replay_actions = []
         self._episode_rewards = []
         self._episode_terminals = []
         self._episode_infos = []

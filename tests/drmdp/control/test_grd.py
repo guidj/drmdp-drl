@@ -3,6 +3,7 @@ Tests for drmdp.control.grd: GRDRewardModel, _CausalStructure, _RewardNetwork,
 _DynamicsNetwork, _extract_transition_arrays, _compute_compact_mask, _sparsity_reg.
 """
 
+import dataclasses
 from typing import Any, List, Mapping, Sequence
 
 import numpy as np
@@ -703,3 +704,57 @@ def _make_synthetic_trajectories(
         )
         for _ in range(num_trajs)
     ]
+
+
+class TestFittingInputs:
+    def test_fits_replay_actions_and_terminal_successor(self):
+        """Transitions read buffer-space actions and the recorded successors."""
+        traj = _make_trajectory(obs_dim=2, action_dim=1, num_steps=3)
+        traj = dataclasses.replace(
+            traj,
+            next_observations=traj.observations + 1.0,
+            replay_actions=traj.actions / 2.0,
+        )
+
+        obs, act, next_obs = grd._extract_transition_arrays(traj)
+
+        assert len(obs) == 3
+        np.testing.assert_array_equal(act, traj.replay_actions)
+        np.testing.assert_array_equal(next_obs, traj.next_observations)
+
+    def test_truncated_last_step_fitted_as_non_terminal(self):
+        """Replay clears dones on time limits, so fitting does the same."""
+        traj = _make_trajectory(obs_dim=2, action_dim=1, num_steps=3)
+        truncated = dataclasses.replace(
+            traj, infos=({}, {}, {"TimeLimit.truncated": True})
+        )
+
+        assert traj.replay_terminals.tolist() == [False, False, True]
+        assert truncated.replay_terminals.tolist() == [False, False, False]
+
+
+class TestDynamicsNLLScale:
+    def test_nll_sums_over_state_dimensions(self):
+        """Eq. 5 sums per-dimension NLLs: duplicating dims doubles the loss."""
+        torch.manual_seed(0)
+        net_one = grd._DynamicsNetwork(obs_dim=1, action_dim=1, hidden_dim=8)
+        net_two = grd._DynamicsNetwork(obs_dim=2, action_dim=1, hidden_dim=8)
+        with torch.no_grad():
+            for one, two in zip(net_one.parameters(), net_two.parameters()):
+                if one.shape == two.shape:
+                    two.copy_(one)
+        # Inputs with masks closed are identical per target dimension.
+        obs = torch.zeros(4, 1)
+        act = torch.zeros(4, 1)
+        nll_one = net_one.nll(
+            obs, act, torch.ones(4, 1), torch.zeros(1, 1), torch.zeros(1, 1)
+        )
+        nll_two = net_two.nll(
+            torch.zeros(4, 2),
+            act,
+            torch.ones(4, 2),
+            torch.zeros(2, 2),
+            torch.zeros(1, 2),
+        )
+
+        torch.testing.assert_close(nll_two, 2 * nll_one)

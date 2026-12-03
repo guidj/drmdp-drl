@@ -12,7 +12,7 @@ Trajectory-space Smoothing", NeurIPS 2020.
 """
 
 import heapq
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -63,20 +63,10 @@ class FIFOTransitionBuffer:
         all_credits: List[np.ndarray] = []
 
         for traj in trajectories:
-            num_steps = len(traj.observations)
-            next_obs = np.concatenate(
-                [traj.observations[1:], traj.observations[-1:]], axis=0
-            )
-            dones = np.zeros((num_steps, 1), dtype=np.uint8)
-            if traj.terminals[-1]:
-                dones[-1] = 1
-
-            credit = traj.episode_return / max(num_steps, 1)
-            credits = np.full((num_steps, 1), credit, dtype=np.float32)
-
-            all_obs.append(traj.observations)
+            observations, next_obs, actions, dones, credits = _flatten(traj)
+            all_obs.append(observations)
             all_next_obs.append(next_obs)
-            all_actions.append(traj.actions)
+            all_actions.append(actions)
             all_dones.append(dones)
             all_credits.append(credits)
 
@@ -196,20 +186,10 @@ class MinHeapTrajectoryBuffer:
         credit_parts: List[np.ndarray] = []
 
         for _, traj in sorted(self._traj_data.items()):
-            num_steps = len(traj.observations)
-            next_obs = np.concatenate(
-                [traj.observations[1:], traj.observations[-1:]], axis=0
-            )
-            dones = np.zeros((num_steps, 1), dtype=np.uint8)
-            if traj.terminals[-1]:
-                dones[-1] = 1
-
-            credit = traj.episode_return / max(num_steps, 1)
-            credits = np.full((num_steps, 1), credit, dtype=np.float32)
-
-            obs_parts.append(traj.observations)
+            observations, next_obs, actions, dones, credits = _flatten(traj)
+            obs_parts.append(observations)
             next_obs_parts.append(next_obs)
-            action_parts.append(traj.actions)
+            action_parts.append(actions)
             done_parts.append(dones)
             credit_parts.append(credits)
 
@@ -413,3 +393,32 @@ class IRCRReplayBuffer(buffers.ReplayBuffer):
             dones=dones,
             rewards=rewards,
         )
+
+
+def _flatten(
+    traj: base.Trajectory,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Per-step arrays of one trajectory, in the coordinates SAC trains on.
+
+    Actions come from ``replay_actions`` because these batches go straight to
+    SAC's critic, which is trained on buffer-space actions. The successor of
+    the last step is the terminal observation. As in the reference
+    (``rollout_storage.py``), an episode cut by the time limit is not marked
+    done, so its last step still bootstraps.
+
+    Returns:
+        observations, next_observations, actions, dones of shape (T, 1) and
+        credits of shape (T, 1), each credit being G / T.
+    """
+    num_steps = len(traj.observations)
+    if traj.next_observations is not None:
+        next_obs = traj.next_observations
+    else:
+        next_obs = np.concatenate(
+            [traj.observations[1:], traj.observations[-1:]], axis=0
+        )
+    actions = traj.fitting_actions
+    dones = traj.replay_terminals[:, np.newaxis].astype(np.uint8)
+    credit = traj.episode_return / max(num_steps, 1)
+    credits = np.full((num_steps, 1), credit, dtype=np.float32)
+    return traj.observations, next_obs, actions, dones, credits

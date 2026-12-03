@@ -265,11 +265,10 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
         assert self._last_episode_trajectory is not None
         trajectory = self._last_episode_trajectory
         actions = trajectory.actions
-        if (
-            self._reward_model.uses_replay_actions
-            and trajectory.replay_actions is not None
-        ):
-            actions = trajectory.replay_actions
+        terminals = trajectory.terminals
+        if self._reward_model.uses_replay_actions:
+            actions = trajectory.fitting_actions
+            terminals = trajectory.replay_terminals
         extra_info: Dict[str, Any] = {}
         if isinstance(self._reward_model, rudder.RUDDERRewardModel):
             # Credits span a whole ordered episode, which a transition batch
@@ -292,7 +291,7 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
                 observations=trajectory.observations,
                 actions=actions,
                 next_observations=trajectory.next_observations,
-                terminals=trajectory.terminals,
+                terminals=terminals,
             )
         info: Dict[str, Any] = {
             "sac_total_steps": self._last_episode_global_steps,
@@ -583,7 +582,10 @@ def _run_sac(
         replay_buffer_class = rudder.RUDDERReplayBuffer
     else:
         replay_buffer_class = base.RelabelingReplayBuffer
-    sac = sbx.SAC(
+    sac_class = sbx.SAC
+    if reward_model is not None and reward_model.obs_mask is not None:
+        sac_class = _with_masked_actor_obs(sbx.SAC, reward_model)
+    sac = sac_class(
         "MlpPolicy",
         env,
         replay_buffer_class=replay_buffer_class,
@@ -805,6 +807,32 @@ def _run_dsa(
     )
     save_model(sac, path=os.path.join(args.output_dir, "dsa_model.zip"))
     logging.info("Model saved to %s/dsa_model", args.output_dir)
+
+
+def _with_masked_actor_obs(
+    sac_class: Type[Any], reward_model: base.RewardModel
+) -> Type[Any]:
+    """SAC whose actor sees observations under the reward model's obs_mask.
+
+    ``RelabelingReplayBuffer`` masks the batches the policy trains on; acting
+    and evaluation go through ``predict``, so it applies the same mask there
+    and the actor never meets an input distribution it was not trained on.
+    """
+
+    class _MaskedActorObsSAC(sac_class):  # type: ignore[misc,valid-type]
+        def predict(
+            self,
+            observation: Any,
+            state: Any = None,
+            episode_start: Any = None,
+            deterministic: bool = False,
+        ) -> Any:
+            mask = reward_model.obs_mask
+            if mask is not None:
+                observation = np.asarray(observation) * mask
+            return super().predict(observation, state, episode_start, deterministic)
+
+    return _MaskedActorObsSAC
 
 
 def _make_reward_model(args: TrainingArgs, env: Any) -> Optional[base.RewardModel]:

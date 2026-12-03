@@ -41,46 +41,55 @@ from drmdp.control import base
 
 
 class _ReturnLSTM(nn.Module):
-    """LSTM predicting the episode return from each prefix.
+    """Integrating LSTM predicting the episode return from each prefix.
+
+    Follows the reference tutorial (widmi/rudder-a-practical-tutorial) and the
+    authors' demonstration (``rudder-demo/rudder.py``, Appendix S4.2.1): no
+    forget gate and no output gate, the cell input sees only the current pair,
+    the input gate sees only the previous output, and the output is the cell
+    state itself. The cell therefore sums gated per-step contributions, which
+    is what makes prediction differences a per-step credit.
 
     Args:
         input_dim: Observation plus action dimension.
-        hidden_dim: LSTM width.
-        num_layers: Number of stacked LSTM layers.
+        hidden_dim: Number of cells.
     """
 
-    def __init__(
-        self,
-        input_dim: int,
-        hidden_dim: int = 256,
-        num_layers: int = 1,
-    ) -> None:
+    def __init__(self, input_dim: int, hidden_dim: int = 256) -> None:
         super().__init__()
-        self._lstm = nn.LSTM(
-            input_size=input_dim,
-            hidden_size=hidden_dim,
-            num_layers=num_layers,
-            batch_first=True,
-        )
+        self._cell_input = nn.Linear(input_dim, hidden_dim)
+        self._input_gate = nn.Linear(hidden_dim, hidden_dim)
         self._head = nn.Linear(hidden_dim, 1)
+        nn.init.xavier_normal_(self._cell_input.weight)
+        nn.init.xavier_normal_(self._input_gate.weight)
+        nn.init.zeros_(self._cell_input.bias)
+        nn.init.zeros_(self._input_gate.bias)
 
     def forward(
         self,
         inputs: torch.Tensor,
-        state: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
-    ) -> Tuple[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+        cell: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Predict the return from every prefix of the input sequence.
 
         Args:
             inputs: Shape (B, T, input_dim).
-            state: LSTM hidden and cell state to continue from, or None.
+            cell: Cell state of shape (B, hidden_dim) to continue from, or None.
 
         Returns:
             Predictions of shape (B, T), entry $j-1$ being $p_j$, and the
-            final state.
+            final cell state.
         """
-        outputs, state = self._lstm(inputs, state)
-        return self._head(outputs).squeeze(-1), state
+        cell_inputs = torch.tanh(self._cell_input(inputs))
+        if cell is None:
+            cell = inputs.new_zeros(inputs.shape[0], cell_inputs.shape[-1])
+        outputs: List[torch.Tensor] = []
+        for step in range(inputs.shape[1]):
+            gate = torch.sigmoid(self._input_gate(cell))
+            cell = cell + gate * cell_inputs[:, step]
+            outputs.append(cell)
+        hidden = torch.stack(outputs, dim=1)
+        return self._head(hidden).squeeze(-1), cell
 
 
 class RUDDERRewardModel(base.RewardModel):
@@ -90,7 +99,8 @@ class RUDDERRewardModel(base.RewardModel):
         uses_replay_actions: True. Replay supplies buffer-space actions and
             the LSTM is fitted on the same values.
         aux_weight: Weight of the prefix loss applied to every earlier
-            prediction of the same episode return.
+            prediction of the same episode return; 0.5 as in the reference
+            (``continuous_pred_factor``).
         training_steps: Optimizer steps per ``update`` call.
         return_scale: Divisor applied to $G$ before fitting. Predictions and
             credits are multiplied back, so they stay in return units.
@@ -107,9 +117,9 @@ class RUDDERRewardModel(base.RewardModel):
         obs_dim: int,
         action_dim: int,
         hidden_dim: int = 256,
-        num_layers: int = 1,
         learning_rate: float = 1e-3,
-        aux_weight: float = 1.0,
+        weight_decay: float = 1e-5,
+        aux_weight: float = 0.5,
         training_steps: int = 1,
         max_buffer_size: int = 200,
         return_scale: float = 1.0,
@@ -119,10 +129,10 @@ class RUDDERRewardModel(base.RewardModel):
         self._obs_dim = obs_dim
         self._action_dim = action_dim
         self._device = base.resolve_device(device)
-        self._net = _ReturnLSTM(obs_dim + action_dim, hidden_dim, num_layers).to(
-            self._device
+        self._net = _ReturnLSTM(obs_dim + action_dim, hidden_dim).to(self._device)
+        self._optimizer = torch.optim.Adam(
+            self._net.parameters(), lr=learning_rate, weight_decay=weight_decay
         )
-        self._optimizer = torch.optim.Adam(self._net.parameters(), lr=learning_rate)
         self._aux_weight = aux_weight
         self._training_steps = training_steps
         self._max_buffer_size = max_buffer_size
@@ -205,7 +215,7 @@ class RUDDERRewardModel(base.RewardModel):
         self._episodes.extend(
             _Episode(
                 observations=trajectory.observations,
-                actions=trajectory.actions,
+                actions=trajectory.fitting_actions,
                 episode_return=trajectory.episode_return,
             )
             for trajectory in trajectories

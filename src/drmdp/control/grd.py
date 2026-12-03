@@ -52,6 +52,8 @@ class GRDRewardModel(base.RewardModel):
     via obs_mask so the policy sees only causally relevant state features.
 
     Attributes:
+        uses_replay_actions: True. Predictions are queried from SAC's replay
+            batch, so fitting reads the same action values the batch carries.
         max_buffer_size: Maximum full trajectories retained.
         max_trans_buffer_size: Maximum individual transitions retained.
         train_epochs: Training epochs run on the buffer each update call.
@@ -61,6 +63,8 @@ class GRDRewardModel(base.RewardModel):
         sparsity_lam_diag: Sparsity penalty for diagonal of C^{s→s}.
         sparsity_lam_offdiag: Sparsity penalty for all other causal edges.
     """
+
+    uses_replay_actions = True
 
     def __init__(
         self,
@@ -355,8 +359,8 @@ class GRDRewardModel(base.RewardModel):
         for idx, trajectory in enumerate(trajectories):
             length = len(trajectory.observations)
             obs[idx, :length] = trajectory.observations
-            acts[idx, :length] = trajectory.actions
-            terms[idx, :length, 0] = trajectory.terminals
+            acts[idx, :length] = trajectory.fitting_actions
+            terms[idx, :length, 0] = trajectory.replay_terminals
             mask[idx, :length, 0] = 1.0
             returns[idx] = trajectory.episode_return
 
@@ -561,7 +565,8 @@ class _DynamicsNetwork(nn.Module):
             mask_as: Shape (action_dim, obs_dim); entry [j, i] = edge a_j → s_i.
 
         Returns:
-            Scalar NLL averaged over batch examples and state dimensions.
+            Scalar NLL summed over state dimensions and averaged over the
+            batch, as in Eq. 5.
         """
         batch_size = obs.shape[0]
         obs_dim = self._obs_dim
@@ -599,7 +604,7 @@ class _DynamicsNetwork(nn.Module):
             - 0.5 * math.log(2.0 * math.pi)
         )  # (B, obs_dim, K)
         log_mix = torch.log(pi + 1e-8) + log_normal  # (B, obs_dim, K)
-        return -torch.logsumexp(log_mix, dim=-1).mean()
+        return -torch.logsumexp(log_mix, dim=-1).sum(dim=-1).mean()
 
 
 def _extract_transition_arrays(
@@ -607,7 +612,9 @@ def _extract_transition_arrays(
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Extract (s_t, a_t, s_{t+1}) arrays from a completed trajectory.
 
-    The terminal step has no valid next observation, so it is skipped.
+    With recorded successors every step is used, the last one paired with
+    the terminal observation; otherwise the last step has no successor and
+    is skipped.
 
     Args:
         trajectory: A completed episode trajectory.
@@ -616,15 +623,19 @@ def _extract_transition_arrays(
         (obs, actions, next_obs) arrays, each shape (N, dim) where N is
         the number of non-terminal steps with a valid successor.
     """
+    actions = trajectory.fitting_actions
+    if trajectory.next_observations is not None:
+        return trajectory.observations, actions, trajectory.next_observations
     non_terminal = ~trajectory.terminals
     has_successor = np.ones(len(trajectory.observations), dtype=bool)
     has_successor[-1] = False
     valid = non_terminal & has_successor
-    obs = trajectory.observations[valid]
-    actions = trajectory.actions[valid]
     next_indices = np.where(valid)[0] + 1
-    next_obs = trajectory.observations[next_indices]
-    return obs, actions, next_obs
+    return (
+        trajectory.observations[valid],
+        actions[valid],
+        trajectory.observations[next_indices],
+    )
 
 
 def _compute_compact_mask(

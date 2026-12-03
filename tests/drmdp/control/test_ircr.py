@@ -423,3 +423,48 @@ def _make_trajectory(
         infos=infos,
         episode_return=episode_return,
     )
+
+
+class TestFlatten:
+    def test_uses_terminal_observation_and_replay_actions(self):
+        """The last successor is the terminal observation; actions are buffer-space."""
+        traj = _flatten_trajectory(truncated=False)
+
+        _, next_obs, actions, _, _ = ircr._flatten(traj)
+
+        np.testing.assert_array_equal(next_obs, traj.next_observations)
+        np.testing.assert_array_equal(actions, traj.replay_actions)
+
+    def test_time_limit_end_is_not_done(self):
+        """A truncated episode still bootstraps from its last step."""
+        _, _, _, dones, _ = ircr._flatten(_flatten_trajectory(truncated=True))
+
+        assert dones.sum() == 0
+
+    def test_termination_is_done(self):
+        """A terminated episode marks only its last step done."""
+        _, _, _, dones, _ = ircr._flatten(_flatten_trajectory(truncated=False))
+
+        np.testing.assert_array_equal(dones[:, 0], [0, 0, 1])
+
+    def test_credit_is_mean_return(self):
+        """Every step carries G / T."""
+        _, _, _, _, credits = ircr._flatten(_flatten_trajectory(truncated=False))
+
+        np.testing.assert_allclose(credits[:, 0], 2.0)
+
+
+def _flatten_trajectory(truncated: bool) -> base.Trajectory:
+    """Three-step episode whose env and replay actions differ by a factor of 2."""
+    observations = np.arange(6, dtype=np.float32).reshape(3, 2)
+    actions = np.full((3, 1), 2.0, dtype=np.float32)
+    return base.Trajectory(
+        observations=observations,
+        actions=actions,
+        env_rewards=np.zeros(3, dtype=np.float32),
+        terminals=np.array([False, False, True]),
+        infos=({}, {}, {"TimeLimit.truncated": truncated}),
+        episode_return=6.0,
+        next_observations=observations + 100.0,
+        replay_actions=actions / 2.0,
+    )

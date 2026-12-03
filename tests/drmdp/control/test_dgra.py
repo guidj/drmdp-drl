@@ -2,6 +2,7 @@
 Tests for drmdp.control.dgra: DGRARewardModel, _extract_windows, _Window, _RNetwork.
 """
 
+import dataclasses
 from typing import List
 
 import numpy as np
@@ -154,6 +155,36 @@ class TestExtractWindows:
         assert len(windows) == 2
         np.testing.assert_array_equal(windows[0].terminals, terminals[0:2])
         np.testing.assert_array_equal(windows[1].terminals, terminals[2:4])
+
+    @pytest.mark.parametrize("has_replay_actions", [True, False])
+    def test_window_actions_match_recorded_replay_actions(self, has_replay_actions):
+        traj = _make_trajectory(
+            obs=np.zeros((3, 2)),
+            actions=np.array([[2.0], [-1.0], [0.5]]),
+            env_rewards=np.array([1.0, 0.0, 2.0]),
+            interval_ends=np.array([True, False, True]),
+        )
+        expected = traj.actions
+        if has_replay_actions:
+            expected = np.array([[1.0], [-0.5], [0.25]])
+            traj = dataclasses.replace(traj, replay_actions=expected)
+
+        first, last = dgra._extract_windows(traj)
+
+        np.testing.assert_array_equal(first.actions, expected[:1])
+        np.testing.assert_array_equal(last.actions, expected[1:])
+
+    def test_timeout_keeps_final_reward_window_without_terminal_input(self):
+        traj = _make_trajectory_with_window(obs_dim=2, action_dim=1)
+        traj = dataclasses.replace(
+            traj, infos=({}, {}, {"interval_end": True, "TimeLimit.truncated": True})
+        )
+
+        (window,) = dgra._extract_windows(traj)
+
+        np.testing.assert_array_equal(window.terminals, [False, False, False])
+        assert traj.terminals[-1]
+        assert window.aggregate_reward == traj.episode_return
 
     def test_window_observations_are_correct_slices(self):
         """observations in each window match the corresponding trajectory slice."""

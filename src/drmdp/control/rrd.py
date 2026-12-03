@@ -109,7 +109,9 @@ class RRDRewardModel(base.RewardModel):
         subset_size: $K$, the number of transitions scored per episode.
         episodes_per_step: Episodes drawn per optimizer step, four in the
             reference (a 256-transition batch of 64-transition subsets).
-        training_steps: Optimizer steps run per ``update`` call.
+        training_steps: Optimizer steps run per ``update`` call. None (the
+            default) runs one step per transition the call delivers, matching
+            the reference's one reward step per SAC update per env step.
         max_pool_steps: Transition budget of the episode pool; the oldest
             episodes are dropped first.
     """
@@ -125,7 +127,7 @@ class RRDRewardModel(base.RewardModel):
         learning_rate: float = 3e-4,
         subset_size: int = 64,
         episodes_per_step: int = 4,
-        training_steps: int = 1,
+        training_steps: Optional[int] = None,
         max_pool_steps: int = 1_000_000,
         seed: Optional[int] = None,
         device: str = "auto",
@@ -228,7 +230,7 @@ class RRDRewardModel(base.RewardModel):
             self._pool.append(
                 _Episode(
                     observations=trajectory.observations,
-                    actions=trajectory.actions,
+                    actions=trajectory.fitting_actions,
                     next_observations=trajectory.next_observations,
                     episode_return=trajectory.episode_return,
                 )
@@ -244,8 +246,13 @@ class RRDRewardModel(base.RewardModel):
                 "reward_loss": 0.0,
             }
 
+        training_steps = (
+            sum(len(trajectory.observations) for trajectory in trajectories)
+            if self._training_steps is None
+            else self._training_steps
+        )
         reward_loss = 0.0
-        for _ in range(self._training_steps):
+        for _ in range(training_steps):
             observations, actions, next_observations, targets = self._sample_batch()
             subset_mean = self._net(observations, actions, next_observations)
             subset_mean = subset_mean.squeeze(-1).mean(dim=1)
@@ -258,7 +265,7 @@ class RRDRewardModel(base.RewardModel):
         return {
             "pool_episodes": float(len(self._pool)),
             "pool_steps": float(self._pool_steps),
-            "training_steps": float(self._training_steps),
+            "training_steps": float(training_steps),
             "reward_loss": reward_loss,
         }
 
