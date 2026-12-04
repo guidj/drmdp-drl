@@ -216,7 +216,34 @@ class TestRewardModelUpdateCallback:
 
         assert model.update_calls == 1
 
-    def test_elapsed_seconds_logged(self):
+    def test_update_seconds_logged(self):
+        """Wall time of reward_model.update reaches the episode log's metrics."""
+        model = _TrackingRewardModel()
+        train_logger = _MockLogger()
+        callback = _build_callback(
+            reward_model=model,
+            update_every=2,
+            log_episode_freq=1,
+            train_logger=train_logger,
+        )
+        callback._on_training_start()
+        sac = _make_mock_sac()
+        obs = np.zeros(3, dtype=np.float32)
+        action = np.zeros(1, dtype=np.float32)
+
+        for step_idx in range(1, 5):
+            done = step_idx % 2 == 0
+            _step_callback(callback, sac, obs, action, 1.0, done, step_idx)
+
+        assert model.update_calls == 2
+        metrics = [
+            call["info"]["reward_model"]
+            for call in train_logger.log_calls
+            if "reward_model" in call["info"]
+        ]
+        assert metrics[-1]["update_seconds"] >= 0.0
+        assert metrics[-1]["buffer_size"] == 1.0
+
         """elapsed_seconds is present and non-negative in each logged info dict."""
         train_logger = _MockLogger()
         callback = _build_callback(log_episode_freq=1, train_logger=train_logger)

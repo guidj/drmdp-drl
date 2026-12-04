@@ -314,10 +314,12 @@ class RewardModelUpdateCallback(callbacks.BaseCallback):
 
     def _flush_pending_trajectories(self) -> None:
         """Pass pending trajectories to the reward model and optionally clear the buffer."""
-        self._last_model_metrics = self._reward_model.update(self._pending_trajectories)
-        self._reward_model_total_steps += int(
-            self._last_model_metrics.get("training_steps", 0)
+        start = time.monotonic()
+        metrics = self._reward_model.update(self._pending_trajectories)
+        self._last_model_metrics = dict(
+            metrics, update_seconds=time.monotonic() - start
         )
+        self._reward_model_total_steps += int(metrics.get("training_steps", 0))
         self._pending_trajectories = []
         if self._clear_buffer_on_update:
             self.model.replay_buffer.reset()
