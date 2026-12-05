@@ -35,12 +35,26 @@ $PY bin/py/perf/gpu_share.py --processes 1 2 4 8 13 16 | tee "$OUT/share-nomps.j
 
 # ... then with NVIDIA MPS, which lets kernels from different processes run
 # at the same time. Needs permission to start the MPS daemon; skipped if absent.
+#
+# IMPORTANT: no process may touch CUDA before MPS starts, or its context
+# bypasses MPS and later calls get CUDA_ERROR_INVALID_CONTEXT. We start MPS
+# fresh here and stop it afterwards. If a process OOM's, the shared context
+# is corrupted for the remaining processes; gpu_share.py's OOM handling
+# catches this per group and reports it.
 if command -v nvidia-cuda-mps-control >/dev/null; then
   export CUDA_MPS_PIPE_DIRECTORY="$OUT/mps-pipe" CUDA_MPS_LOG_DIRECTORY="$OUT/mps-log"
+  rm -rf "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
   mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
-  if nvidia-cuda-mps-control -d; then
-    $PY bin/py/perf/gpu_share.py --processes 1 2 4 8 13 16 | tee "$OUT/share-mps.jsonl"
-    echo quit | nvidia-cuda-mps-control
+  # Kill any leftover daemon from a previous run so the new one owns the GPU.
+  echo quit | nvidia-cuda-mps-control 2>/dev/null || true
+  sleep 1
+  if nvidia-cuda-mps-control -d 2>"$CUDA_MPS_LOG_DIRECTORY/daemon-start.log"; then
+    echo "MPS daemon started (log: $CUDA_MPS_LOG_DIRECTORY)" | tee -a "$OUT/share-mps.jsonl"
+    $PY bin/py/perf/gpu_share.py --processes 1 2 4 8 13 16 | tee -a "$OUT/share-mps.jsonl"
+    echo quit | nvidia-cuda-mps-control 2>/dev/null || true
+  else
+    echo '{"mps": "daemon failed to start", "log": "'"$CUDA_MPS_LOG_DIRECTORY/daemon-start.log"'"}' | tee "$OUT/share-mps.jsonl"
+    cat "$CUDA_MPS_LOG_DIRECTORY/daemon-start.log" 2>/dev/null || true
   fi
 fi
 echo "done: $OUT (summary: $OUT/summary.md)"
