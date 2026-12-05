@@ -197,7 +197,7 @@ class TestDiasterRewardModelUpdate:
             assert isinstance(value, float)
         assert metrics["buffer_size"] == 1.0
         assert metrics["training_steps"] == float(
-            model._score_steps + model._step_updates
+            model._subtraj_score_steps + model._step_updates
         )
         assert np.isfinite(metrics["score_loss"])
         assert np.isfinite(metrics["step_loss"])
@@ -214,7 +214,7 @@ class TestDiasterRewardModelUpdate:
             action_dim=1,
             hidden_dim=4,
             step_hidden_dim=4,
-            score_steps=1,
+            subtraj_score_steps=1,
             step_updates=1,
             max_buffer_size=2,
             seed=0,
@@ -252,7 +252,7 @@ class TestDiasterRewardModelPlantedReward:
             hidden_dim=32,
             step_hidden_dim=32,
             learning_rate=1e-3,
-            score_steps=20,
+            subtraj_score_steps=20,
             step_updates=20,
             episodes_per_batch=16,
             seed=0,
@@ -276,7 +276,7 @@ class TestDiasterRewardModelPlantedReward:
                 hidden_dim=32,
                 step_hidden_dim=32,
                 learning_rate=1e-3,
-                score_steps=20,
+                subtraj_score_steps=20,
                 step_updates=20,
                 episodes_per_batch=16,
                 seed=0,
@@ -352,7 +352,7 @@ def _small_model() -> diaster.DiasterRewardModel:
         action_dim=1,
         hidden_dim=4,
         step_hidden_dim=4,
-        score_steps=2,
+        subtraj_score_steps=2,
         step_updates=2,
         seed=0,
     )

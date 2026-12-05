@@ -166,9 +166,10 @@ class DiasterRewardModel(base.RewardModel):
     Attributes:
         uses_replay_actions: True. Predictions are queried from SAC's replay
             batch, so fitting reads the same action values the batch carries.
-        score_steps: Optimizer steps on the score network per ``update`` call,
-            each drawing a fresh cut. None (the default) runs one per padded
-            time step of the batch, as the reference does.
+        subtraj_score_steps: Optimizer steps on the sub-trajectory score
+            network per ``update`` call, each drawing a fresh cut. None (the
+            default) runs one per padded time step of the batch, as the
+            reference does.
         step_updates: Optimizer steps on the step-reward MLP per call; None
             runs one per padded time step, as the reference does.
         episodes_per_batch: Episodes per score or MLP step.
@@ -187,7 +188,7 @@ class DiasterRewardModel(base.RewardModel):
         step_hidden_dim: int = 256,
         step_hidden_layers: int = 2,
         learning_rate: float = 3e-4,
-        score_steps: Optional[int] = None,
+        subtraj_score_steps: Optional[int] = None,
         step_updates: Optional[int] = None,
         episodes_per_batch: int = 64,
         return_scale: float = 1.0,
@@ -211,7 +212,7 @@ class DiasterRewardModel(base.RewardModel):
         self._step_optimizer = torch.optim.Adam(
             self._step_net.parameters(), lr=learning_rate
         )
-        self._score_steps = score_steps
+        self._subtraj_score_steps = subtraj_score_steps
         self._step_updates = step_updates
         self._episodes_per_batch = episodes_per_batch
         self._return_scale = return_scale
@@ -288,11 +289,15 @@ class DiasterRewardModel(base.RewardModel):
         # One episode batch feeds both stages, as in the reference.
         batch = self._sample_batch()
         padded_length = int(batch.sequences.shape[1])
-        score_steps = padded_length if self._score_steps is None else self._score_steps
+        subtraj_score_steps = (
+            padded_length
+            if self._subtraj_score_steps is None
+            else self._subtraj_score_steps
+        )
         step_updates = (
             padded_length if self._step_updates is None else self._step_updates
         )
-        score_losses = [self._fit_scores(batch) for _ in range(score_steps)]
+        score_losses = [self._fit_scores(batch) for _ in range(subtraj_score_steps)]
 
         differences = self._ordered_differences(batch)
         step_losses = [
@@ -301,7 +306,7 @@ class DiasterRewardModel(base.RewardModel):
 
         return {
             "buffer_size": float(len(self._buffer)),
-            "training_steps": float(score_steps + step_updates),
+            "training_steps": float(subtraj_score_steps + step_updates),
             "score_loss": float(np.mean(score_losses)),
             "step_loss": float(np.mean(step_losses)),
         }
