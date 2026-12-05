@@ -176,6 +176,10 @@ ignore = [
 ]
 preview = true
 
+[tool.ruff.lint.per-file-ignores]
+# Scaffolds for the implement-ml-paper-toy skill: imports are placeholders.
+"bin/py/templates/*.py" = ["F401"]
+
 [tool.ruff.lint.pylint]
 max-args = 15
 max-bool-expr = 5
@@ -215,6 +219,8 @@ dev = [
     "gradio>=3.50.2",
     "hypothesis>=6.65.1",
     "iniconfig==2.0.0",
+    # CUDA build of JAX for bin/py/perf/gru_bench.py on Linux GPU machines.
+    "jax[cuda12]==0.5.3; sys_platform == 'linux'",
     "ipywidgets>=8.0.7",
     "jinja2==3.1.2",
     "jiwer>=3.0.5",
