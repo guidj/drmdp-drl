@@ -5,6 +5,8 @@
 set -euo pipefail
 OUT="${OUT:-$PWD/perf-results-$(hostname)}"
 mkdir -p "$OUT"
+# Write summary.md on exit, even if a later step fails part-way.
+trap '$PY bin/py/perf/summarize_gpu.py "$OUT" || true' EXIT
 PY="${PY:-python}"
 # JAX would otherwise reserve 75% of GPU memory at start-up.
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
@@ -41,4 +43,4 @@ if command -v nvidia-cuda-mps-control >/dev/null; then
     echo quit | nvidia-cuda-mps-control
   fi
 fi
-echo "done: $OUT"
+echo "done: $OUT (summary: $OUT/summary.md)"
