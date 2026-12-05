@@ -1,6 +1,7 @@
 {
   "min_delay": 15,
   "max_delay": 20,
+  "reward_model_device": "cpu",
   "environments": [
     {
       "env": "Pendulum-v1",
